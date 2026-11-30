@@ -51,9 +51,14 @@ export function parseOsc133Payload(data: string): {
     return null;
   }
   if (kind === 'D' && parts[1] !== undefined && parts[1].trim() !== '') {
-    const parsed = Number.parseInt(parts[1].trim(), 10);
-    if (Number.isFinite(parsed)) {
-      return { kind: 'D', exitCode: parsed };
+    const value = parts[1].trim();
+    // Strict integer only: `parseInt` would turn `0x10`, `12abc`, `1.5` into
+    // 0, 12, 1 respectively and silently report a wrong exit code.
+    if (/^-?\d+$/.test(value)) {
+      const parsed = Number(value);
+      if (Number.isSafeInteger(parsed)) {
+        return { kind: 'D', exitCode: parsed };
+      }
     }
   }
   return { kind };

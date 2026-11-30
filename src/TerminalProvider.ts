@@ -4,10 +4,19 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { ContextService } from './context';
+import { decodeText, displayLineCount } from './contextFormat';
 import { buildSendPayload, composeSendDraft } from './contextPayload';
+import {
+  gitFileStats,
+  openHeadDiff,
+  resolveGitBinary,
+  type HeadDiffTarget
+} from './git/headContent';
+import { CommandChangeTracker } from './git/changeTracker';
 import { splitLinkTarget } from './shared/linkTarget';
 import type {
   HostToTerminal,
+  TerminalChangedFile,
   TerminalState,
   TerminalTabInfo,
   TerminalToHost
@@ -59,6 +68,7 @@ interface RuntimeConfig {
   scrollback: number;
   shellIntegration: boolean;
   longRunningThresholdSeconds: number;
+  gitPath: string;
 }
 
 /**
@@ -68,6 +78,23 @@ interface RuntimeConfig {
  */
 export interface TerminalProviderDependencies {
   createService?: () => TerminalService;
+  /** Override for tests; defaults to probing `git --version` once. */
+  checkGit?: () => Promise<boolean>;
+  /** Override for tests; defaults to `vscode.workspace.createFileSystemWatcher`. */
+  createWatcher?: () => vscode.FileSystemWatcher;
+  /**
+   * Grace period after `133;D` for late FileSystemWatcher events. The OS
+   * watcher fires tens of milliseconds after the shell reports the command
+   * finished; settling immediately would always see an empty change set.
+   */
+  changeSettleMs?: number;
+  /** Override for tests; defaults to reading git status/numstat. `null` means clean. */
+  fileStats?: (folder: string, rel: string) => Promise<{
+    status: 'M' | 'A' | 'D' | 'C';
+    additions?: number;
+    deletions?: number;
+    headPath?: string;
+  } | null>;
 }
 
 interface ManagedTab {
@@ -117,6 +144,29 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
   private viewGeneration = 0;
   /** Monotonic snapshot id sent with every state/init message. */
   private stateSeq = 0;
+  /** Workspace files that changed while each tab's command ran. */
+  private readonly changeTracker = new CommandChangeTracker();
+  private changeWatcher?: vscode.FileSystemWatcher;
+  private changeWatcherSubs: vscode.Disposable[] = [];
+  /** Cached once view is ready; `undefined` until git is probed. */
+  private gitAvailable?: boolean;
+  /** Fire-and-forget probe armed eagerly at view ready so the first command is tracked. */
+  private gitProbe?: Promise<boolean>;
+  /** Deferred change settlement timers, keyed by tab, waiting for late fs events. */
+  private readonly pendingSettle = new Map<string, ReturnType<typeof setTimeout>>();
+  /**
+   * Paths the user dismissed with the × button. Long-running agent TUIs keep
+   * the tracker active, so a plain snapshot would resurrect these on the next
+   * watcher event. Cleared when a new command begins (a fresh working round).
+   */
+  private readonly dismissedPaths = new Map<string, Set<string>>();
+  /**
+   * Tabs that have published a non-empty change set at least once. A fresh
+   * command on such a tab must post an empty set first so the webview drops the
+   * previous command's chips (which would otherwise linger when the new
+   * command touches nothing).
+   */
+  private readonly lastAnnouncedTabs = new Set<string>();
   private readonly processPollTimer: ReturnType<typeof setInterval>;
 
   constructor(
@@ -204,7 +254,9 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
       isReference && capture.localPath
         ? path.relative(tab.cwd, capture.localPath)
         : capture.path;
-    const plan = buildSendPayload({ ...capture, path: sourcePath });
+    const lineCount =
+      isReference && capture.localPath ? await this.fileLineCount(capture.localPath) : undefined;
+    const plan = buildSendPayload({ ...capture, path: sourcePath, lineCount });
     const file = plan.contextFile
       ? this.writeContextFile(plan.contextFile.kind, plan.contextFile.text, plan.contextFile.ext)
       : undefined;
@@ -218,6 +270,49 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
     await this.show();
     if (this.tabs.get(tab.id) === tab) {
       this.queuePaste(composeSendDraft(plan, file), tab);
+    }
+  }
+
+  /**
+   * Explorer context menu: paste the cited path of one or more resources
+   * (files or folders) into the terminal input line, mirroring the editor
+   * gesture — pasted, never submitted.
+   */
+  async sendResourceToTerminal(uri?: vscode.Uri, selected?: vscode.Uri[]): Promise<void> {
+    const targets = (selected && selected.length > 0 ? selected : [uri])
+      .filter((item): item is vscode.Uri => item instanceof vscode.Uri)
+      .slice(0, 5);
+    if (targets.length === 0) {
+      return;
+    }
+    const tab = this.ensureInitialTab();
+    const zh = vscode.env.language.toLowerCase().startsWith('zh');
+    const citations: string[] = [];
+    for (const target of targets) {
+      try {
+        await vscode.workspace.fs.stat(target);
+      } catch {
+        void vscode.window.showWarningMessage(
+          zh ? `无法读取 ${target.fsPath}。` : `Could not stat ${target.fsPath}.`
+        );
+        continue;
+      }
+      const display = this.context.citationPath(target);
+      // Mirror the editor gesture: cite relative to the tab's working
+      // directory when the resource sits on an absolute path; in-workspace
+      // resources stay workspace-relative (folder-name prefix on multi-root).
+      const sourcePath = path.isAbsolute(display)
+        ? path.relative(tab.cwd, target.fsPath)
+        : display;
+      const lineCount = await this.fileLineCount(target.fsPath);
+      citations.push(composeSendDraft(buildSendPayload({ path: sourcePath, lineCount })));
+    }
+    if (citations.length === 0) {
+      return;
+    }
+    await this.show();
+    if (this.tabs.get(tab.id) === tab) {
+      this.queuePaste(citations.join('\n'), tab);
     }
   }
 
@@ -237,6 +332,11 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
     if (this.tabs.get(tab.id) !== tab) {
       return;
     }
+    // A restart replaces the shell: begin a clean session with no carried-over
+    // change chips, dismissed paths or pending publish timers. Re-arm tracking
+    // so a TUI that never emits a command-start marker is still covered.
+    this.forgetTab(tab.id, true);
+    this.beginChangeTracking(tab.id);
     tab.restartQueued = true;
     if (tab.startPending) {
       // Supersede the attempt in flight; the loop creates a fresh shell next.
@@ -354,6 +454,7 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
     const toClose = confirmed.filter((tab) => this.tabs.get(tab.id) === tab);
     for (const tab of toClose) {
       this.tabs.delete(tab.id);
+      this.forgetTab(tab.id);
       tab.startSequence += 1;
       await this.stopTab(tab);
       tab.service.dispose();
@@ -466,6 +567,7 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
     const orderedIds = [...this.tabs.keys()];
     const index = orderedIds.indexOf(tabId);
     this.tabs.delete(tabId);
+    this.forgetTab(tabId);
     tab.startSequence += 1;
     await this.stopTab(tab);
     tab.service.dispose();
@@ -670,6 +772,7 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
     if (!tab) {
       return;
     }
+    this.beginChangeTracking(tabId);
     const prog = extractCommandProgram(commandLine);
     if (!prog) {
       return;
@@ -690,6 +793,11 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
     // Also clear transient TUI window title when returning to prompt
     tab.xtermTitle = undefined;
     const titleChanged = this.syncTabProcessTitle(tab);
+    if (this.changeTracker.isActive(tabId)) {
+      // A real shell command has a clear end boundary: publish immediately so
+      // the chips appear the moment the prompt returns.
+      this.schedulePublish(tabId, true);
+    }
 
     const thresholdSec = this.config().longRunningThresholdSeconds;
     const shouldCheckNotify = thresholdSec > 0 && durationMs >= thresholdSec * 1000;
@@ -723,6 +831,317 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
         void this.show().then(() => this.selectTab(tab.id));
       }
     });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Per-command workspace change tracking (native diff chips)           */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * Drop every piece of change-tracking state owned by `tabId`. Closing a tab
+   * or restarting its shell starts a brand-new session: stale chips, pending
+   * publish timers, dismissed paths and "already announced" flags must not
+   * leak into the next session (or keep resurfacing after the tab is gone).
+   * `clearChips` also posts an empty replacement so a restart drops chips that
+   * are still visible in the webview (a closed tab's UI disappears anyway).
+   */
+  private forgetTab(tabId: string, clearChips = false): void {
+    if (clearChips && this.lastAnnouncedTabs.has(tabId)) {
+      this.post({ type: 'command-changes', tabId, total: 0, files: [] });
+    }
+    this.changeTracker.discard(tabId);
+    this.dismissedPaths.delete(tabId);
+    this.lastAnnouncedTabs.delete(tabId);
+    const pending = this.pendingSettle.get(tabId);
+    if (pending) {
+      clearTimeout(pending);
+      this.pendingSettle.delete(tabId);
+    }
+  }
+
+  /**
+   * Probe git and create the shared watcher as soon as the view is ready, so
+   * the very first command of a session is already tracked. Arming lazily on
+   * the first command-started raced against fast commands: the probe
+   * (~100ms) outlived an `echo`, and that command's file changes were lost.
+   */
+  private armChangeTracking(): void {
+    if (this.gitProbe || this.disposed) {
+      return;
+    }
+    const explicitGit = this.config().gitPath || undefined;
+    const probe =
+      this.dependencies.checkGit ??
+      (async () => (await resolveGitBinary(explicitGit)) !== undefined);
+    this.gitProbe = probe()
+      .then((available) => {
+        this.gitAvailable = available;
+        if (available && !this.changeWatcher && !this.disposed) {
+          this.createChangeWatcher();
+        } else if (!available && !this.disposed) {
+          // Without git there is no watcher and no diff strip. Tell the user
+          // once up front instead of leaving them wondering why nothing shows.
+          this.post({
+            type: 'toast',
+            level: 'warn',
+            message: this.strings().changesNoGit
+          });
+        }
+        return available;
+      })
+      .catch(() => {
+        this.gitAvailable = false;
+        return false;
+      });
+  }
+
+  /**
+   * Start collecting for a running command. Synchronous on purpose: a fast
+   * command must never race the arming. While the probe is still in flight
+   * the tracker records paths already; the watcher lands within ~100ms of
+   * view ready, so only a pathological instant first command can miss events.
+   */
+  private beginChangeTracking(tabId: string): void {
+    // A new command starting before the previous one's publish timer fired:
+    // flush the previous change set now, before reassigning the tracker slot.
+    const pending = this.pendingSettle.get(tabId);
+    if (pending) {
+      clearTimeout(pending);
+      this.pendingSettle.delete(tabId);
+      void this.announceCommandChanges(tabId, true);
+    }
+    // If the previous command published a non-empty set, start this one by
+    // posting an empty replacement. Without this, a command that touches no
+    // files would leave the previous command's chips on screen.
+    if (this.lastAnnouncedTabs.has(tabId)) {
+      this.post({ type: 'command-changes', tabId, total: 0, files: [] });
+      this.lastAnnouncedTabs.delete(tabId);
+    }
+    this.changeTracker.begin(tabId);
+    // A new command is a fresh round: previously dismissed paths are eligible
+    // to show again if this command touches them.
+    this.dismissedPaths.delete(tabId);
+    if (this.gitAvailable && !this.changeWatcher && !this.disposed) {
+      this.createChangeWatcher();
+    }
+  }
+
+  /**
+   * Debounce change publication. A TUI runs as one long foreground process and
+   * emits no command-end boundary, so publication is driven purely by watcher
+   * events: each one (re)arms a short timer and a quiet moment publishes a
+   * snapshot. Shell commands additionally call with `immediate` on prompt
+   * return for a faster chip. Nothing here is specific to any particular agent.
+   */
+  private schedulePublish(tabId: string, immediate = false): void {
+    const pending = this.pendingSettle.get(tabId);
+    if (pending) {
+      clearTimeout(pending);
+    }
+    const settleMs = this.dependencies.changeSettleMs ?? 400;
+    const publish = (): void => {
+      this.pendingSettle.delete(tabId);
+      if (!this.disposed) {
+        void this.announceCommandChanges(tabId, !this.changeTracker.isActive(tabId));
+      }
+    };
+    if (immediate && settleMs === 0) {
+      // Test seam: settle synchronously.
+      this.pendingSettle.delete(tabId);
+      void this.announceCommandChanges(tabId, !this.changeTracker.isActive(tabId));
+      return;
+    }
+    const delay = immediate ? Math.min(settleMs, 60) : settleMs;
+    const timer = setTimeout(publish, delay);
+    (timer as { unref?: () => void }).unref?.();
+    this.pendingSettle.set(tabId, timer);
+  }
+
+  /**
+   * True when `abs` currently resolves to a directory. Synchronous on
+   * purpose: the watcher relay records paths synchronously and an async stat
+   * would let a fast `command-finished` read the tracker before the path is
+   * recorded. A `stat` failure (e.g. a just-deleted path) is treated as a file
+   * so `D` changes are still captured.
+   */
+  private isDirectory(abs: string): boolean {
+    try {
+      return fs.statSync(abs).isDirectory();
+    } catch {
+      return false;
+    }
+  }
+
+  private createChangeWatcher(): void {
+    const createWatcher =
+      this.dependencies.createWatcher ?? vscode.workspace.createFileSystemWatcher.bind(
+        vscode.workspace
+      );
+    const watcher = createWatcher('**/*');
+    const relay = (uri: vscode.Uri): void => {
+      const abs = uri.fsPath;
+      // Directory events carry no file content; recording them would debounce
+      // into an empty change set that clears already-visible chips.
+      if (this.disposed || this.isDirectory(abs)) {
+        return;
+      }
+      // Watcher events carry no tab context. Attribute the path ONLY to the
+      // active tab, whose chips are the ones actually rendered; recording to
+      // every tracked tab is what lets tab2's edit surface under tab1.
+      if (this.changeTracker.isActive(this.activeTabId)) {
+        this.changeTracker.record(this.activeTabId, abs);
+        this.schedulePublish(this.activeTabId);
+        return;
+      }
+      // The active tab is not tracking (e.g. a background tab is the only one
+      // with an agent). Publish each tracked tab's *existing* snapshot so a
+      // change still surfaces on switch-back, but do NOT record the path into
+      // them: it belongs to a different tab and recording it would contaminate
+      // them. Trade-off: a background agent's edits made while the user is on
+      // another tab are not captured — avoiding cross-tab contamination takes
+      // precedence.
+      for (const id of this.changeTracker.activeTabIds()) {
+        this.schedulePublish(id);
+      }
+    };
+    this.changeWatcher = watcher;
+    this.changeWatcherSubs = [
+      watcher.onDidChange(relay),
+      watcher.onDidCreate(relay),
+      watcher.onDidDelete(relay)
+    ];
+  }
+
+  /**
+   * Turn the raw watcher paths of a finished command into diff chips. Files
+   * deleted during the run are dropped (both sides of the diff would be
+   * gone), everything outside the workspace and `.git`/`node_modules` noise
+   * is filtered, and the list is capped so one `npm install` cannot flood the
+   * strip.
+   */
+  private static readonly MAX_CHANGE_CHIPS = 20;
+
+  private async announceCommandChanges(tabId: string, consume = true): Promise<void> {
+    // `consume` clears the tracker for finished commands; a live Agent TUI is
+    // still running, so publish a snapshot and keep accumulating for next time.
+    const raw = consume ? this.changeTracker.finish(tabId) : this.changeTracker.snapshot(tabId);
+    const dismissed = this.dismissedPaths.get(tabId);
+    const files: TerminalChangedFile[] = [];
+    let reverted = false;
+    const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
+    for (const abs of raw) {
+      if (dismissed?.has(abs)) {
+        continue;
+      }
+      const segments = abs.split(/[\\/]/);
+      if (segments.includes('.git') || segments.includes('node_modules')) {
+        continue;
+      }
+      const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(abs));
+      if (!folder) {
+        continue;
+      }
+      // Do not drop paths that no longer exist: a deleted file is a real `D`
+      // change and its diff (HEAD content vs empty) is meaningful. gitFileStats
+      // still reports clean for a path that was never tracked, so no noise.
+      const rel = vscode.workspace.asRelativePath(vscode.Uri.file(abs), multiRoot).replace(/\\/g, '/');
+      const stats = this.dependencies.fileStats
+        ? await this.dependencies.fileStats(folder.uri.fsPath, rel)
+        : await gitFileStats(folder.uri.fsPath, rel);
+      // Re-check against HEAD at publish time: a file that was changed and then
+      // reverted is clean and must not appear. Live TUI snapshots keep the path
+      // in the tracker, so this filter is the only place that can drop it.
+      if (!stats) {
+        reverted = true;
+        continue;
+      }
+      files.push({
+        path: rel,
+        abs,
+        folder: folder.uri.fsPath,
+        status: stats.status,
+        additions: stats.additions,
+        deletions: stats.deletions,
+        // For a rename/copy the left side of the diff must show the old path's
+        // HEAD blob. gitFileStats reports it; other callers may omit it.
+        headPath: stats.headPath
+      });
+    }
+    files.sort((a, b) => a.path.localeCompare(b.path));
+    // Publish a full replacement. An empty set is emitted when a tracked path
+    // was genuinely reverted (clean vs HEAD), so rows already on screen clear.
+    // Paths dropped by the structural filters (outside workspace, deleted,
+    // .git/node_modules) never produced chips, so post nothing for them.
+    if (files.length === 0 && !reverted) {
+      return;
+    }
+    if (files.length > 0) {
+      this.lastAnnouncedTabs.add(tabId);
+    } else {
+      this.lastAnnouncedTabs.delete(tabId);
+    }
+    this.post({
+      type: 'command-changes',
+      tabId,
+      total: files.length,
+      files: files.slice(0, TerminalProvider.MAX_CHANGE_CHIPS)
+    });
+  }
+
+  /**
+   * Mark the current change set as dismissed for this tab. The paths stay in
+   * the tracker (an agent TUI is still running), so every later publish filters
+   * them out until a new command calls `beginChangeTracking`.
+   */
+  private dismissChanges(tabId: string): void {
+    const paths = this.changeTracker.snapshot(tabId);
+    if (paths.length === 0) {
+      return;
+    }
+    const dismissed = this.dismissedPaths.get(tabId) ?? new Set<string>();
+    for (const abs of paths) {
+      dismissed.add(abs);
+    }
+    this.dismissedPaths.set(tabId, dismissed);
+    // Cancel any pending publish so a dismissed set cannot flash back.
+    const pending = this.pendingSettle.get(tabId);
+    if (pending) {
+      clearTimeout(pending);
+      this.pendingSettle.delete(tabId);
+    }
+  }
+
+  private async openDiffFile(file: TerminalChangedFile): Promise<void> {
+    if (this.gitAvailable === false) {
+      this.post({ type: 'toast', level: 'warn', message: this.strings().changesNoGit });
+      return;
+    }
+    // The file descriptor comes from the webview; never trust it blindly.
+    // Re-resolve the path against the actual workspace and refuse anything
+    // outside it, so a crafted message cannot open an arbitrary local file.
+    const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(file.abs));
+    if (!folder) {
+      const zh = vscode.env.language.toLowerCase().startsWith('zh');
+      this.post({
+        type: 'toast',
+        level: 'warn',
+        message: `${file.path}: ${zh ? '不在工作区内' : 'Outside workspace'}`
+      });
+      return;
+    }
+    const target: HeadDiffTarget = {
+      abs: file.abs,
+      // Use the workspace folder we just resolved, not the webview-supplied one.
+      folder: folder.uri.fsPath,
+      path: file.path,
+      headPath: file.headPath
+    };
+    try {
+      await openHeadDiff(target);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      this.post({ type: 'toast', level: 'warn', message: `${file.path}: ${detail}` });
+    }
   }
 
   private handleCwdChange(tabId: string, rawCwd: string): void {
@@ -774,9 +1193,30 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
 
   private async onMessage(message: TerminalToHost): Promise<void> {
     switch (message.type) {
+      case 'terminal-focus':
+        await vscode.commands.executeCommand(
+          'setContext',
+          'agentTerminal.terminalFocused',
+          message.focused
+        );
+        return;
       case 'ready': {
+        // A second ready (duplicate event / re-mount without a dispose) must
+        // not re-run tracking setup: `beginChangeTracking` on every tab would
+        // reset the trackers and clear dismissed paths, resurrecting files the
+        // user already ignored and dropping changes mid-command.
+        if (this.webviewReady) {
+          return;
+        }
         this.webviewReady = true;
         this.ensureInitialTab();
+        this.armChangeTracking();
+        // Track every tab from the start: an agent may already be running (or
+        // may never emit a command-start marker), so tracking cannot depend on
+        // a shell-integration boundary having been observed.
+        for (const tab of this.tabs.keys()) {
+          this.beginChangeTracking(tab);
+        }
         this.postState('init');
         for (const tab of this.tabs.values()) {
           if (!tab.running && !tab.starting) {
@@ -861,6 +1301,12 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
       }
       case 'copy':
         await vscode.env.clipboard.writeText(message.text);
+        return;
+      case 'open-diff':
+        await this.openDiffFile(message.file);
+        return;
+      case 'dismiss-changes':
+        this.dismissChanges(message.tabId);
         return;
     }
   }
@@ -971,12 +1417,48 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
     return {
       scrollback: config.get<number>('terminal.scrollback', 5000),
       shellIntegration: config.get<boolean>('terminal.shellIntegration', true),
-      longRunningThresholdSeconds: config.get<number>('terminal.longRunningThresholdSeconds', 10)
+      longRunningThresholdSeconds: config.get<number>('terminal.longRunningThresholdSeconds', 10),
+      gitPath: config.get<string>('terminal.gitPath', '')
     };
   }
 
   private workspaceCwd(): string {
     return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? process.cwd();
+  }
+
+  /**
+   * 1-based line count of a text file, or `undefined` for a folder, a binary
+   * file, or anything too large to read just to cite. The citation then stays
+   * a bare path instead of inventing a range.
+   */
+  private async fileLineCount(fsPath: string): Promise<number | undefined> {
+    try {
+      const stat = await fs.promises.stat(fsPath);
+      if (!stat.isFile() || stat.size > 8 * 1024 * 1024) {
+        return undefined;
+      }
+      const decoded = decodeText(await fs.promises.readFile(fsPath));
+      if (decoded.binary) {
+        return undefined;
+      }
+      return displayLineCount(decoded.text);
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * A Ctrl chord the editor stole from the webview. It reaches whatever is
+   * running in the focused TermMoor tab — the shell itself or any agent — and
+   * it is written raw, so the program sees the control byte rather than a
+   * bracketed paste.
+   */
+  sendControl(data: string): void {
+    const tab = this.activeTab();
+    if (!tab?.running || !data) {
+      return;
+    }
+    tab.service.write(data);
   }
 
   /** Queue a draft for the shell; it is pasted, never submitted. */
@@ -1066,6 +1548,19 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
     this.disposed = true;
     this.viewGeneration += 1;
     clearInterval(this.processPollTimer);
+    for (const timer of this.pendingSettle.values()) {
+      clearTimeout(timer);
+    }
+    this.pendingSettle.clear();
+    for (const sub of this.changeWatcherSubs) {
+      sub.dispose();
+    }
+    this.changeWatcherSubs = [];
+    this.changeWatcher?.dispose();
+    this.changeWatcher = undefined;
+    for (const tabId of new Set([...this.changeTracker.activeTabIds(), ...this.dismissedPaths.keys(), ...this.lastAnnouncedTabs])) {
+      this.forgetTab(tabId);
+    }
     for (const tab of this.tabs.values()) {
       tab.service.dispose();
     }

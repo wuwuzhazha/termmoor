@@ -6,13 +6,12 @@ const en: TerminalStrings = {
   closeTerminal: 'Close terminal',
   closeOtherTerminals: 'Close other terminals',
   restart: 'Restart',
-  hint: 'Click path · Ctrl+Alt+Enter insert code · Ctrl+1-9/←→ tabs · Ctrl+F find',
   terminalStarting: 'Starting terminal…',
   terminalExited: 'Terminal exited',
   copy: 'Copy',
   paste: 'Paste',
   clearTerminal: 'Clear terminal',
-  find: 'Find in terminal (Ctrl+F)',
+  find: 'Find in terminal (Ctrl+Shift+F)',
   findPlaceholder: 'Find…',
   findNoResults: '0/0',
   findPrev: 'Previous match (Shift+Enter)',
@@ -27,7 +26,14 @@ const en: TerminalStrings = {
   terminalBell: 'TermMoor needs attention',
   focusTerminal: 'Show Terminal',
   errorPrefix: 'Error',
-  attentionNeeded: 'Needs attention'
+  attentionNeeded: 'Needs attention',
+  changesLabel: 'Changed files',
+  changesSummary: 'Changed',
+  changesUnit: 'files',
+  changesClear: 'Dismiss changes',
+  changesOpenDiff: 'Compare with HEAD (native diff)',
+  changesNoGit: 'git is not available; cannot compare with HEAD.',
+  changesTruncated: 'showing first 20'
 };
 
 const zh: TerminalStrings = {
@@ -36,13 +42,12 @@ const zh: TerminalStrings = {
   closeTerminal: '关闭终端',
   closeOtherTerminals: '关闭其他终端',
   restart: '重启',
-  hint: '点击路径跳转 · Ctrl+Alt+Enter 填入代码 · Ctrl+1-9/←→ 切标签 · Ctrl+F 搜索',
   terminalStarting: '正在启动终端…',
   terminalExited: '终端已退出',
   copy: '复制',
   paste: '粘贴',
   clearTerminal: '清空终端',
-  find: '终端内搜索 (Ctrl+F)',
+  find: '终端内搜索 (Ctrl+Shift+F)',
   findPlaceholder: '搜索…',
   findNoResults: '0/0',
   findPrev: '上一个匹配 (Shift+Enter)',
@@ -57,7 +62,14 @@ const zh: TerminalStrings = {
   terminalBell: 'TermMoor 收到响铃提醒',
   focusTerminal: '查看终端',
   errorPrefix: '错误',
-  attentionNeeded: '需要关注'
+  attentionNeeded: '需要关注',
+  changesLabel: '变更文件',
+  changesSummary: '已更改',
+  changesUnit: '个文件',
+  changesClear: '忽略变更',
+  changesOpenDiff: '与 HEAD 比较（原生 diff）',
+  changesNoGit: 'git 不可用，无法与 HEAD 比较。',
+  changesTruncated: '仅显示前 20 个'
 };
 
 export function getStrings(locale: string): TerminalStrings {

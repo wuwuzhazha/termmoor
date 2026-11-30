@@ -605,6 +605,35 @@ function truncateAtProse(candidate: string): string {
   return candidate;
 }
 
+const CJK_LEAD = /^\p{Script=Han}+/u;
+
+/** True for a CJK narration character that may sit flush against a citation. */
+function isCjkProseChar(character: string): boolean {
+  return /[\p{Script=Han}\u3000-\u303F\uFF01-\uFF65]/u.test(character);
+}
+
+/**
+ * Peel Han narration glued to the front of a path (`错误在src/app.c:42`).
+ *
+ * `PATH_CHAR` includes `\p{L}`, so the general matcher swallows the leading
+ * Chinese words into the path and the scanner then loses the line suffix. Only
+ * strip when the remainder parses as a real file reference: a genuine Chinese
+ * name such as `网络服务.c` or `项目/文档` has no ASCII path segment left after
+ * the Han run and is kept intact. Returns the character offset to add to the
+ * match start.
+ */
+function stripLeadingCjkProse(raw: string): { text: string; offset: number } | undefined {
+  const leading = CJK_LEAD.exec(raw);
+  if (!leading) {
+    return undefined;
+  }
+  const text = raw.slice(leading[0].length);
+  if (!text || !parseFileRef(text)) {
+    return undefined;
+  }
+  return { text, offset: leading[0].length };
+}
+
 /**
  * Scan free text (a terminal line, compiler diagnostic, traceback) for file
  * references. URLs and option-like tokens are skipped.
@@ -705,7 +734,7 @@ export function findFileRefs(text: string): FileRefMatch[] {
   while ((candidate = FILE_REF_CANDIDATE.exec(text))) {
     const start = candidate.index;
     const candidateText = candidate[0];
-    const raw = truncateAtProse(candidateText);
+    let raw = truncateAtProse(candidateText);
     if (raw.length < candidateText.length) {
       FILE_REF_CANDIDATE.lastIndex = start + raw.length;
     }
@@ -723,6 +752,16 @@ export function findFileRefs(text: string): FileRefMatch[] {
     if (tokenPrefix.includes('://') || /^[a-z][a-z0-9+.-]*:/i.test(tokenPrefix)) {
       continue;
     }
+    // CJK narration may glue itself to the front or back of a path. The regex
+    // includes `\p{L}` in its path character class, so `错误在src/app.c:42` is
+    // matched whole; peel the Han prefix when an ASCII path remains. Keep a
+    // real Chinese file name (`网络服务.c`) untouched.
+    const cjkStripped = stripLeadingCjkProse(raw);
+    const matchStart = start + (cjkStripped?.offset ?? 0);
+    if (cjkStripped) {
+      raw = cjkStripped.text;
+      FILE_REF_CANDIDATE.lastIndex = matchStart + raw.length;
+    }
     const ref = parseFileRef(raw);
     if (!ref) {
       const space = raw.search(/[ \t]/);
@@ -731,11 +770,14 @@ export function findFileRefs(text: string): FileRefMatch[] {
       }
       continue;
     }
-    const after = text[start + raw.length];
-    if (after && /[\p{L}\p{N}_]/u.test(after)) {
+    const after = text[matchStart + raw.length];
+    if (after && /[\p{L}\p{N}_]/u.test(after) && !isCjkProseChar(after)) {
       continue;
     }
-    matches.push({ start, end: start + raw.length, ref });
+    if (overlapsExisting(matchStart, matchStart + raw.length)) {
+      continue;
+    }
+    matches.push({ start: matchStart, end: matchStart + raw.length, ref });
   }
 
   // 5. Explicit directory citations. The host decides from the filesystem

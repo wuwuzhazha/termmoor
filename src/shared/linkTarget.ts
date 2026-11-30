@@ -60,7 +60,7 @@ export function splitLinkTarget(raw: string): LinkTarget {
   // A percent-encoded URI can hide the suffix itself (`%23L42`); decode and
   // retry so the citation still resolves to the right line.
   if (PERCENT_ESCAPE.test(text)) {
-    const decoded = decodeTolerant(text);
+    const decoded = decodeTargetIfSafe(text);
     if (decoded !== text) {
       const fromDecoded = splitSuffix(decoded);
       if (fromDecoded) {
@@ -86,12 +86,13 @@ function normalizeTarget(raw: string): string {
     text = text.replace(VSCODE_FILE_SCHEME, '');
     // `vscode://file/E:/x` keeps the drive; the URI form may also be escaped.
     if (PERCENT_ESCAPE.test(text)) {
-      text = decodeTolerant(text);
+      text = decodeTargetIfSafe(text);
     }
   } else if (PERCENT_ESCAPE.test(text)) {
     // Decode first so an escaped separator (`%5C`) or suffix (`%23L42`) is
-    // recognized; decoding an already-normal URI is harmless.
-    const decoded = decodeTolerant(text);
+    // recognized; an escaped `#`/`?` inside a file name stays encoded so the
+    // host's `fileURLToPath` does not read it as a fragment/query.
+    const decoded = decodeTargetIfSafe(text);
     if (decoded !== text) {
       text = decoded;
     }
@@ -113,21 +114,61 @@ function decodeTolerant(value: string): string {
   }
 }
 
+/**
+ * Decode only when the result cannot be mistaken for a URI delimiter.
+ *
+ * `fileURLToPath` treats a bare `#`/`?` as the start of a fragment/query, so
+ * `%23` in a file name (`a%23b.c`) must stay escaped. A decoded `#L42` suffix is
+ * the exception: it is a citation marker, not part of the path, and has to be
+ * visible to {@link splitSuffix}.
+ */
+function decodeTargetIfSafe(value: string): string {
+  const decoded = decodeTolerant(value);
+  if (decoded === value || !hasUnsafeUriMarker(decoded)) {
+    return decoded;
+  }
+  return value;
+}
+
+function hasUnsafeUriMarker(decoded: string): boolean {
+  for (let index = 0; index < decoded.length; index += 1) {
+    const character = decoded[index];
+    if (character !== '#' && character !== '?') {
+      continue;
+    }
+    if (
+      character === '#' &&
+      /^#L\d+(?:-L?\d+)?(?:C\d+)?$/i.test(decoded.slice(index))
+    ) {
+      continue; // a real citation suffix, safe to unescape
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
+ * True when a partially consumed suffix is still stuck to the path.
+ *
+ * `src/app.c:42:8:9` only consumes `:8:9`, leaving `:42`; `src/app.c#L42-L45:8`
+ * only consumes `:8`, leaving `#L42-L45`. Neither is a valid path, so the whole
+ * citation is downgraded instead of reporting a line number from the tail.
+ */
+function hasSuffixResidue(path: string): boolean {
+  return /:\d+$/.test(path) || /#L\d+(?:-L?\d+)?(?:C\d+)?$/i.test(path);
+}
+
 function splitSuffix(text: string): LinkTarget | undefined {
   const hash = HASH_SUFFIX.exec(text);
   if (hash) {
-    return makeTarget(
-      text.slice(0, hash.index),
-      toPositive(hash[1]),
-      hash[3] ? toPositive(hash[3]) : undefined
-    );
+    return makeTarget(text.slice(0, hash.index), hash[1], hash[3]);
   }
 
   const paren = PAREN_SUFFIX.exec(text);
   if (paren) {
     const path = text.slice(0, paren.index);
     if (path) {
-      return makeTarget(path, toPositive(paren[1]), paren[2] ? toPositive(paren[2]) : undefined);
+      return makeTarget(path, paren[1], paren[2]);
     }
   }
 
@@ -136,7 +177,7 @@ function splitSuffix(text: string): LinkTarget | undefined {
     const path = text.slice(0, colon.index);
     // `E:` / `c:` are drives, not citations.
     if (path && !/^[A-Za-z]$/.test(path)) {
-      return makeTarget(path, toPositive(colon[1]), colon[2] ? toPositive(colon[2]) : undefined);
+      return makeTarget(path, colon[1], colon[2]);
     }
   }
 
@@ -148,13 +189,26 @@ function toPositive(value: string): number | undefined {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-/** Build a target without `undefined` keys so callers can compare structurally. */
-function makeTarget(path: string, line?: number, column?: number): LinkTarget {
+/**
+ * Build a target without `undefined` keys so callers can compare structurally.
+ *
+ * A malformed citation such as `src/app.c:42:8:9` only consumes `:8:9`, leaving
+ * `:42` stuck to the path; `src/app.c#L42-L45:8` leaves `#L42-L45`. Such paths
+ * are degraded to the bare prefix (`src/app.c`), matching how the plain-text
+ * scanner handles them. An invalid line (`0`) invalidates the column as well —
+ * a lone column cannot identify a useful location.
+ */
+function makeTarget(path: string, lineText?: string, columnText?: string): LinkTarget {
+  if (hasSuffixResidue(path)) {
+    return { path: path.replace(/(?::\d+|#L\d+(?:-L?\d+)?(?:C\d+)?|\(\d+(?:\s*,\s*\d+)?\))$/i, '') };
+  }
+  const line = lineText !== undefined ? toPositive(lineText) : undefined;
+  const column = columnText !== undefined ? toPositive(columnText) : undefined;
   const target: LinkTarget = { path };
   if (line !== undefined) {
     target.line = line;
   }
-  if (column !== undefined) {
+  if (column !== undefined && line !== undefined) {
     target.column = column;
   }
   return target;

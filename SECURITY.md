@@ -3,7 +3,7 @@
 ## Supported versions
 
 TermMoor ships as a Windows x64 VSIX for VSCodium/VS Code `^1.106.0`. Only the
-current version (`0.9.0`) is
+current version (`0.9.1`) is
 supported. Other platform targets are out of scope, and so are modifications you
 made to the tree before building.
 
@@ -17,7 +17,7 @@ details.
 Include, where you can:
 
 - TermMoor version and the VSIX file name (for example
-  `termmoor-0.9.0-win32-x64.vsix`) or the commit you built from;
+  `termmoor-0.9.1-win32-x64.vsix`) or the commit you built from;
 - host product and version (VSCodium or VS Code) and your Windows version;
 - minimal reproduction steps and the observed versus expected behavior;
 - the relevant setting values (`agentTerminal.terminal.*`).

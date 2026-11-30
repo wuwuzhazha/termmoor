@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.9.1 — Current
+
+- **Agent changes open in VS Code's native diff.** A workspace file watcher
+  records files touched while the terminal is busy and publishes a debounced
+  snapshot once the file storm quietens — no command-end boundary required, so
+  it works for any Agent or command run in TermMoor. Changed files appear in a
+  collapsible SCM-style list docked at the bottom of the panel, with status
+  letter and `+N -M` line counts; clicking a row opens a
+  `HEAD ↔ Working Tree` diff in the built-in editor. New (untracked) files
+  diff against empty content. Only files still in the workspace are shown;
+  `.git`/`node_modules` and out-of-workspace paths are filtered. `git` is
+  resolved from `agentTerminal.terminal.gitPath`, PATH, the Git for Windows
+  registry entry, then common install locations so a GUI extension host that
+  missed a portable git still works.
+- **Citations carry the file and the line range.** A selection still pastes
+  the code, and both the line above the fence and the fence info string name
+  `path:start-end`. A whole file (editor with no selection, or Explorer
+  **添加到 TermMoor**) cites `path:1-N` instead of a bare path.
+  Folders stay a path. Unsaved buffers keep the same ranged citation in front
+  of the context-file path.
+- **Ctrl chords reach whatever is running.** While TermMoor is focused,
+  `Ctrl+E`, `Ctrl+K`, `Ctrl+W`, `Ctrl+U` and the other readline chords are
+  written to the PTY instead of being swallowed by the editor. `Ctrl+C` with
+  a selection still copies, and `Ctrl+Shift+F` still searches the panel.
+  `Ctrl+A` is left to the TUI itself (pi binds it to "move to line start"); a
+  webview-only selection was tried and removed because it only painted a
+  highlight the TUI could not act on.
+- **Right-click label is "添加到 TermMoor".** The editor menu and the Explorer
+  menu (file or folder) use the same short title instead of the longer
+  "insert code context" / "insert path" wording.
+- **Explorer context menu is back, as one entry.** Right-clicking files or
+  folders in the Explorer offers **添加到 TermMoor**: the cited
+  path (relative to the terminal's cwd, even for files outside the workspace) is pasted into the terminal
+  input line without pressing Enter, one line per resource for multi-select
+  (up to 5). The removed 0.9.0 trio of separate selection/folder/content
+  entries stays removed.
+- **Multi-root path prefixes are handled.** File references and diff entries
+  from multi-root workspaces no longer lose their files when an incoming
+  relative path still carries the workspace-directory prefix (e.g.
+  `myproj/src/a.ts`); the prefix is stripped for the workspace lookup so
+  citation links and the native diff list resolve correctly.
+- **Focus and accessibility improvements.** A `terminalFocused` context key
+  tracks whether the panel owns keyboard focus, the tab strip carries proper
+  semantic roles/labels for screen readers, and focus is restored to the
+  terminal after in-panel actions so typing never lands nowhere.
+
 ## 0.9.0 — Panel-Only Surface
 
 - **No TermMoor actions in the view title.** The custom overflow and duplicate

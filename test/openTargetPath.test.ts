@@ -10,6 +10,29 @@ import {
   hasParentTraversal,
   isWithinUriPath
 } from '../src/shared/openTargetPath';
+import { findFileRefs } from '../webview/fileRefs';
+
+test('CJK narration glued to a path does not swallow the prefix or the line', () => {
+  // `错误在src/app.c:42处` used to become path `错误在src/app.c` with no line:
+  // the CJK prefix was absorbed by the path char class and the trailing `处`
+  // rejected the whole file candidate, leaving a directory match to win.
+  const refs = findFileRefs('错误在src/app.c:42处');
+  assert.equal(refs.length, 1);
+  assert.equal(refs[0].ref.path, 'src/app.c');
+  assert.equal(refs[0].ref.line, 42);
+  assert.equal('错误在src/app.c:42处'.slice(refs[0].start, refs[0].end), 'src/app.c:42');
+
+  // A real Chinese file name stays intact; only a following ASCII path
+  // segment triggers the peel.
+  const chinese = findFileRefs('在src/网络服务.c:42处');
+  assert.equal(chinese.length, 1);
+  assert.equal(chinese[0].ref.path, 'src/网络服务.c');
+  assert.equal(chinese[0].ref.line, 42);
+
+  const bare = findFileRefs('网络服务.c:42');
+  assert.equal(bare[0].ref.path, '网络服务.c');
+  assert.equal(bare[0].ref.line, 42);
+});
 
 test('a prose label glued to a file name yields the last file citation', () => {
   // Regression: the screenshot citation `STD/CAL Xcp_Std.c` failed to open even

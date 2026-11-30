@@ -18,6 +18,13 @@ test('newlines collapse so an inserted path cannot submit a command', () => {
   assert.equal(quoteForShell('one\ntwo', 'linux'), "'one two'");
 });
 
+test('C1 control bytes are scrubbed so they cannot inject xterm OSC/CSI', () => {
+  // 0x9B = CSI, 0x9D = OSC, 0x90 = DCS, 0x9C = ST.
+  const injected = 'a\u009b31m\u009d1337;write\u0090\u009cb';
+  assert.equal(quoteForShell(injected, 'linux'), "'a 31m 1337;write  b'");
+  assert.equal(quoteForShell(injected, 'win32'), "'a 31m 1337;write  b'");
+});
+
 test('non-string values become an empty quoted token', () => {
   assert.equal(quoteForShell(undefined as unknown as string, 'linux'), "''");
   assert.equal(quoteForShell(null as unknown as string, 'win32'), "''");

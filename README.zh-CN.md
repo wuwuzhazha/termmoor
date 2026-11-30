@@ -6,7 +6,7 @@ TermMoor 是面向 VSCodium/VS Code 的 Windows x64 侧边栏终端，只负责�
 
 English: [README.md](README.md)
 
-> Windows x64 安装包通过 [GitHub Releases](https://github.com/wuwuzhazha/termmoor/releases) 分发，暂未上架 Open VSX。
+> 可从 [Open VSX](https://open-vsx.org/extension/wuwuzhazha/termmoor) 安装，或从 [GitHub Releases](https://github.com/wuwuzhazha/termmoor/releases) 下载 Windows x64 VSIX。
 
 ## 能力
 
@@ -16,6 +16,9 @@ English: [README.md](README.md)
 - **编辑器 → CLI**：`Ctrl+Alt+Enter`（或编辑器右键菜单）把代码引用、选中代码或
   文件路径插入 CLI 输入行，不会替你回车。
 - **CLI → 编辑器**：CLI 输出中的文件引用可直接点击，打开对应源码。
+- **Agent 修改 → 原生 diff**：终端忙碌期间被改动的工作区文件会在面板底部以
+  SCM 风格列表显示（适用于任何在 TermMoor 中运行的 Agent 或命令），点击一行
+  即在 VS Code 内置 diff 中打开该文件的 `HEAD ↔ 工作区` 对比。
 
 扩展不提供 Agent 运行时、不保存会话，也没有其他编辑器侧命令。
 
@@ -43,16 +46,18 @@ English: [README.md](README.md)
 
 ```powershell
 npm ci
-npm run package     # 生成 .\termmoor-0.9.0-win32-x64.vsix
-codium --install-extension .\termmoor-0.9.0-win32-x64.vsix
-# 或：code --install-extension .\termmoor-0.9.0-win32-x64.vsix
+npm run package     # 生成 .\termmoor-0.9.1-win32-x64.vsix
+codium --install-extension .\termmoor-0.9.1-win32-x64.vsix
+# 或：code --install-extension .\termmoor-0.9.1-win32-x64.vsix
 ```
 
 提示重载窗口后，在辅助侧边栏中打开 **TermMoor**。
 
 1. **把代码送进 CLI。** 光标位于文件中（有无选区均可）时按 `Ctrl+Alt+Enter`，或
-   右键选择 **将代码上下文填入 TermMoor**：有选区时插入选中代码与出处（如
-   `src/net/socket.c:42-58`），无选区时插入文件引用。
+   右键选择 **添加到 TermMoor**：有选区时插入选中代码与出处（如
+   `src/net/socket.c:42-58`），代码块标题重复同一出处；无选区时插入
+   `路径:1-行数`。资源管理器中右键文件或文件夹选择 **添加到 TermMoor**，
+   文件带行号范围、文件夹只带路径（多选逐行一条，最多 5 个），不自动回车。
 2. **从 CLI 打开代码。** 点击终端输出中的引用：`path:line:col`、
    `path:start-end`、`#Lx-Ly`、MSVC/Clang `file.c(42,8)`、
    Python `File "x.py", line 84`、Windows 与 UNC 路径、OSC 8 `file://` 链接，
@@ -69,6 +74,7 @@ codium --install-extension .\termmoor-0.9.0-win32-x64.vsix
 | `agentTerminal.terminal.scrollback` | `5000` | 面板终端保留的回滚行数。 |
 | `agentTerminal.terminal.shellIntegration` | `true` | OSC 133/633 钩子：提示符边界、当前目录、提示符跳转与完成通知。 |
 | `agentTerminal.terminal.longRunningThresholdSeconds` | `10` | 未聚焦命令运行超过该秒数并完成时通知；`0` 关闭。 |
+| `agentTerminal.terminal.gitPath` | `""` | 原生 diff 使用的 git 可执行文件。留空则依次从 PATH、Git for Windows 注册表项和常见安装位置解析。 |
 
 以上是 TermMoor 提供的全部设置。
 
@@ -76,7 +82,7 @@ codium --install-extension .\termmoor-0.9.0-win32-x64.vsix
 
 | | 标识 |
 | --- | --- |
-| 本仓库的公开发布包 | `wuwuzhazha.termmoor`，版本 `0.9.0` |
+| 本仓库的公开发布包 | `wuwuzhazha.termmoor`，版本 `0.9.1` |
 | VSIX 文件名 | `termmoor-<version>-win32-x64.vsix` |
 | 早期本地构建 | `local.agent-terminal` |
 
@@ -112,7 +118,7 @@ npm test
 npm run package
 npm run verify:vsix   # 校验最新的 win32-x64 VSIX
 # 或指定文件：
-node scripts/verify-vsix.mjs .\termmoor-0.9.0-win32-x64.vsix
+node scripts/verify-vsix.mjs .\termmoor-0.9.1-win32-x64.vsix
 ```
 
 这四步就是门禁；打包时还会校验暂存清单中的公开发布标识。CI

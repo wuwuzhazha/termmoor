@@ -301,6 +301,146 @@ body {
   cursor: pointer;
 }
 
+/* SCM-style changed-file list docked at the bottom. The summary row stays in
+   the flex flow (the terminal is fitted once when it appears, so the TUI input
+   line is never covered). Only the expanded list floats upward as an overlay:
+   collapsing/expanding it changes no layout height, so no fit()/PTY resize is
+   emitted and alternate-screen TUI apps never redraw/flicker. */
+.changes-strip {
+  position: relative;
+  flex: 0 0 auto;
+  z-index: 15;
+  border-top: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(128, 128, 128, 0.18));
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  font-size: 12px;
+  user-select: none;
+}
+
+.changes-strip[hidden] {
+  display: none;
+}
+
+.changes-header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.changes-header:hover {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
+}
+
+.changes-toggle {
+  flex: 0 0 auto;
+  width: 12px;
+  color: var(--vscode-foreground);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.changes-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--vscode-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.changes-stat-add {
+  color: var(--vscode-gitDecoration.addedResourceForeground, var(--vscode-charts-green, #3fb950));
+}
+
+.changes-stat-del {
+  color: var(--vscode-gitDecoration.deletedResourceForeground, var(--vscode-charts-red, #f85149));
+}
+
+.changes-truncated {
+  color: var(--vscode-descriptionForeground, inherit);
+}
+
+.changes-list {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  right: 0;
+  z-index: 15;
+  /* Keep the floating list from crossing the tab strip in very short panels. */
+  max-height: min(132px, calc(100vh - 120px));
+  overflow-y: auto;
+  padding-bottom: 2px;
+  border-top: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(128, 128, 128, 0.18));
+  border-bottom: 1px solid var(--vscode-sideBarSectionHeader-border, rgba(128, 128, 128, 0.18));
+  background: var(--vscode-sideBar-background, var(--vscode-editor-background));
+  box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.25);
+}
+
+.changes-list[hidden] {
+  display: none;
+}
+
+.change-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 1px 8px 1px 20px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.change-row:hover {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.12));
+}
+
+.change-status {
+  flex: 0 0 auto;
+  width: 12px;
+  font-weight: 600;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.change-status-M {
+  color: var(--vscode-gitDecoration.modifiedResourceForeground, var(--vscode-charts-blue, #3794ff));
+}
+
+.change-status-A {
+  color: var(--vscode-gitDecoration.addedResourceForeground, var(--vscode-charts-green, #3fb950));
+}
+
+.change-status-D {
+  color: var(--vscode-gitDecoration.deletedResourceForeground, var(--vscode-charts-red, #f85149));
+}
+
+.change-status-C {
+  color: var(--vscode-gitDecoration.renamedResourceForeground, var(--vscode-charts-purple, #c586c0));
+}
+
+.change-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  color: var(--vscode-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.change-dir {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--vscode-descriptionForeground, rgba(128, 128, 128, 0.8));
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.change-stats {
+  flex: 0 0 auto;
+  display: inline-flex;
+  gap: 8px;
+  font-size: 11px;
+}
+
 /* Exited overlay */
 .exited {
   position: absolute;
@@ -327,25 +467,6 @@ body {
   color: var(--vscode-button-foreground);
   font: inherit;
   cursor: pointer;
-}
-
-.hint {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 8px 4px;
-  border-top: 1px solid var(--vscode-sideBarSectionHeader-border, transparent);
-  color: var(--vscode-descriptionForeground, inherit);
-  font-size: 10.5px;
-  white-space: nowrap;
-  overflow: hidden;
-}
-
-.hint-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .toast {
@@ -425,6 +546,7 @@ button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 [role='tab']:focus-visible,
+[role='button']:focus-visible,
 [role='menuitem']:focus-visible {
   outline: 1px solid var(--vscode-focusBorder, #007fd4);
   outline-offset: -1px;

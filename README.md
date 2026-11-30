@@ -4,7 +4,7 @@ TermMoor is a Windows x64 sidecar terminal for VSCodium/VS Code that moves code
 references between your editor and the CLI you run yourself, without managing
 agents, sessions, prompts, or a workspace.
 
-> Windows x64 builds are distributed through [GitHub Releases](https://github.com/wuwuzhazha/termmoor/releases). Open VSX is not yet available.
+> Install from [Open VSX](https://open-vsx.org/extension/wuwuzhazha/termmoor), or download the Windows x64 VSIX from [GitHub Releases](https://github.com/wuwuzhazha/termmoor/releases).
 
 ## What it does
 
@@ -16,6 +16,10 @@ anything else; TermMoor only improves the two directions of a code reference:
   citation — and the selected code or a file path — into the CLI's input line.
 - **CLI → editor:** file references printed by the CLI become clickable and open
   the cited source.
+- **Agent changes → native diff:** workspace files changed while the terminal
+  is busy appear in a collapsible SCM-style list at the bottom of the panel,
+  with status letter and `+N -M` line counts; works for any Agent or command.
+  Clicking a row opens VS Code's built-in `HEAD ↔ Working Tree` diff.
 
 TermMoor contributes no agent runtime, no session persistence, and no other
 editor commands.
@@ -49,19 +53,22 @@ Build once, install once, then use the two shortcuts.
 
 ```powershell
 npm ci
-npm run package     # writes .\termmoor-0.9.0-win32-x64.vsix
-codium --install-extension .\termmoor-0.9.0-win32-x64.vsix
-# or: code --install-extension .\termmoor-0.9.0-win32-x64.vsix
+npm run package     # writes .\termmoor-0.9.1-win32-x64.vsix
+codium --install-extension .\termmoor-0.9.1-win32-x64.vsix
+# or: code --install-extension .\termmoor-0.9.1-win32-x64.vsix
 ```
 
 Reload the window when prompted, then open **TermMoor** in the secondary side
 bar.
 
 1. **Send code to the CLI.** With the caret in a file (selection or not) press
-   `Ctrl+Alt+Enter`, or right-click and choose **Insert Code Context into
-   TermMoor**. A selection inserts the selected code plus a citation such as
-   `src/net/socket.c:42-58`; with no selection you get the file reference. Text
-   is inserted without pressing Enter, so nothing is submitted for you.
+   `Ctrl+Alt+Enter`, or right-click and choose **Add to TermMoor**. A selection inserts the selected code plus a citation such as
+   `src/net/socket.c:42-58`, and the fenced block repeats that same location.
+   With no selection you get `path:1-N`. Text is inserted without pressing
+   Enter, so nothing is submitted for you. Right-click a file or folder in
+   the Explorer and choose **Add to TermMoor** to paste the same
+   kind of citation (a file includes its line range; multi-select pastes one
+   line each, up to 5).
 2. **Open code from the CLI.** Click a reference in terminal output:
    `path:line:col`, `path:start-end`, `#Lx-Ly`, MSVC/Clang `file.c(42,8)`,
    Python `File "x.py", line 84`, Windows and UNC paths, OSC 8 `file://` links,
@@ -79,6 +86,7 @@ external links are limited to `http:`, `https:`, and `mailto:`.
 | `agentTerminal.terminal.scrollback` | `5000` | Scrollback lines kept by the panel terminal. |
 | `agentTerminal.terminal.shellIntegration` | `true` | OSC 133/633 hooks for prompt boundaries, working directory, prompt jumps, and completion alerts. |
 | `agentTerminal.terminal.longRunningThresholdSeconds` | `10` | Notify when an unfocused command finishes after this many seconds; `0` disables. |
+| `agentTerminal.terminal.gitPath` | `""` | Git executable used for native diffs. Empty resolves from PATH, the Git for Windows registry entry, then common install locations. |
 
 These are the only settings TermMoor contributes.
 
@@ -86,7 +94,7 @@ These are the only settings TermMoor contributes.
 
 | | Identity |
 | --- | --- |
-| Public package (this tree) | `wuwuzhazha.termmoor`, version `0.9.0` |
+| Public package (this tree) | `wuwuzhazha.termmoor`, version `0.9.1` |
 | VSIX file name | `termmoor-<version>-win32-x64.vsix` |
 | Pre-release local builds | `local.agent-terminal` |
 
@@ -131,7 +139,7 @@ npm test           # bundles test/*.test.ts and runs node --test
 npm run package    # build + identity/freshness/prebuild guards + staged allowlist VSIX
 npm run verify:vsix   # verifies the newest win32-x64 VSIX
 # or name one explicitly:
-node scripts/verify-vsix.mjs .\termmoor-0.9.0-win32-x64.vsix
+node scripts/verify-vsix.mjs .\termmoor-0.9.1-win32-x64.vsix
 ```
 
 These are the gates: a change is ready when build, tests, packaging, and the

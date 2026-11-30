@@ -19,7 +19,7 @@
  *   the draft stays pasteable.
  */
 
-import { capText, selectionEndLine } from './contextFormat';
+import { capText, displayLineCount, selectionEndLine } from './contextFormat';
 import { quoteForShell } from './shellQuote';
 
 /**
@@ -59,6 +59,11 @@ export interface SendPayloadInput {
   /** The buffer has unsaved changes, so the file on disk is stale. */
   dirty?: boolean;
   platform?: NodeJS.Platform;
+  /**
+   * Line count of a whole file on disk. With no selection the citation becomes
+   * `path:1-N` instead of a bare path. Omitted for folders and unreadable files.
+   */
+  lineCount?: number;
   /** Override for tests; defaults to `MAX_INLINE_CHARS`. */
   inlineLimit?: number;
 }
@@ -81,15 +86,19 @@ export interface SendPayloadPlan {
   truncated: boolean;
 }
 
-const SHELL_UNSAFE = /[\s"'`$&|<>;()*?!^%#\\]/;
+// `:` and `=` are intentionally excluded: a citation's `path:1-3` suffix must
+// stay unquoted so it renders as a path reference in the terminal.
+const SHELL_UNSAFE = /[\s"'`$&|<>;()*?!^%#\\\[\]{}~,]/;
 const LANGUAGE_TOKEN = /^[A-Za-z0-9_+#.-]{1,20}$/;
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]+/g;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f\u0080-\u009f]+/g;
 /**
- * C0 controls other than tab and newline. `insert()` types the captured text
- * into the PTY, so a raw ESC (terminal escape injection) or Ctrl-C (interrupt)
- * must never reach the shell through a selection.
+ * C0 controls other than tab and newline, plus every C1 control (0x80-0x9F).
+ * `insert()` types the captured text into the PTY, so a raw ESC, Ctrl-C or a
+ * C1 byte such as 0x9B (CSI) / 0x9D (OSC) must never reach the shell through a
+ * selection — those bytes can drive xterm escape sequences on the receiving
+ * side just like a literal ESC.
  */
-const CAPTURE_CONTROLS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
+const CAPTURE_CONTROLS = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u0080-\u009f]/g;
 
 /**
  * Order a raw anchor/active pair and convert it to the 1-based line range a
@@ -140,7 +149,14 @@ export function buildSendPayload(input: SendPayloadInput): SendPayloadPlan {
   if (selections.length > 0) {
     const render = (cite: (selection: PayloadSelection) => string): string =>
       selections
-        .map((selection) => `${cite(selection)}\n${fenced(selection.text, input.languageId)}`)
+        .map(
+          (selection) =>
+            `${cite(selection)}\n${fenced(
+              selection.text,
+              input.languageId,
+              formatLocation(filePath, selection)
+            )}`
+        )
         .join('\n');
     const draftCitation = (selection: PayloadSelection): string =>
       quoteToken(formatLocation(filePath, selection), platform);
@@ -161,19 +177,30 @@ export function buildSendPayload(input: SendPayloadInput): SendPayloadPlan {
   }
 
   const fileText = normalizeNewlines(input.fileText ?? '');
+  const wholeFileLines =
+    input.lineCount && input.lineCount > 0
+      ? input.lineCount
+      : fileText.trim()
+        ? displayLineCount(stripTrailingNewlines(fileText))
+        : undefined;
+  const wholeFileRange = wholeFileLines
+    ? { startLine: 1, endLine: wholeFileLines }
+    : undefined;
+  const wholeFileCitation = formatLocation(filePath, wholeFileRange);
+
   if (input.dirty && fileText.trim()) {
     const body = stripTrailingNewlines(fileText);
-    const header = formatLocation(filePath, { startLine: 1, endLine: lineCount(body) });
-    const capped = capText(`${header}\n${fenced(body, input.languageId)}`);
+    const header = formatLocation(filePath, { startLine: 1, endLine: displayLineCount(body) });
+    const capped = capText(`${header}\n${fenced(body, input.languageId, header)}`);
     return {
-      citation: quoteToken(filePath, platform),
+      citation: quoteToken(header, platform),
       inline: '',
       contextFile: { kind: 'file', text: capped.text, ext: '.txt' },
       truncated: capped.truncated
     };
   }
 
-  return { citation: quoteToken(filePath, platform), inline: '', truncated: false };
+  return { citation: quoteToken(wholeFileCitation, platform), inline: '', truncated: false };
 }
 
 /**
@@ -199,13 +226,19 @@ export function composeSendDraft(
   return stripTrailingNewlines(normalizeNewlines(draft));
 }
 
-/** Fence a snippet with a backtick run longer than anything inside it. */
-function fenced(text: string, languageId?: string): string {
+/**
+ * Fence a snippet with a backtick run longer than anything inside it.
+ * `location` (`path:12-14`) rides on the info string so the code block itself
+ * names the file and the line range, not only the line above the fence.
+ */
+function fenced(text: string, languageId?: string, location?: string): string {
   const body = stripTrailingNewlines(sanitizeCapture(text));
   const language = languageId && LANGUAGE_TOKEN.test(languageId) ? languageId : '';
+  const where = location ? oneLine(location) : '';
+  const info = [language, where].filter(Boolean).join(' ');
   const longest = (body.match(/`+/g) ?? []).reduce((max, run) => Math.max(max, run.length), 0);
   const fence = '`'.repeat(Math.max(3, longest + 1));
-  return `${fence}${language}\n${body}\n${fence}`;
+  return `${fence}${info}\n${body}\n${fence}`;
 }
 
 /** Quote only when the token would otherwise be split or expanded by a shell. */
@@ -231,6 +264,3 @@ function stripTrailingNewlines(value: string): string {
   return value.replace(/\n+$/, '');
 }
 
-function lineCount(value: string): number {
-  return value.split('\n').length;
-}

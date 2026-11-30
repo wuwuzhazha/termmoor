@@ -3,6 +3,7 @@ import { tabIconSvg } from './tabIcon';
 import { mountTerminal, type TerminalHandle } from './terminal/TerminalView';
 import type {
   HostToTerminal,
+  TerminalChangedFile,
   TerminalState,
   TerminalTabInfo,
   TerminalToHost
@@ -43,9 +44,17 @@ root.innerHTML = `
         <button type="button" id="exited-restart"></button>
       </div>
     </div>
-    <footer class="hint" id="hint">
-      <span class="hint-text" id="hint-text"></span>
-    </footer>
+    <!-- The summary row stays in the layout flow so the terminal (and its TUI
+         input line) sits above it. Only the expanded list floats upward as an
+         overlay, so toggling never resizes the terminal grid or redraws a TUI. -->
+    <div class="changes-strip" id="changes-strip" hidden>
+      <div class="changes-header" id="changes-header" role="button" tabindex="0" aria-expanded="false">
+        <span class="changes-toggle" id="changes-toggle">⌄</span>
+        <span class="changes-summary" id="changes-summary"></span>
+        <button type="button" class="mini-btn" id="changes-clear" aria-label="Dismiss changes">×</button>
+      </div>
+      <div class="changes-list" id="changes-chips" role="list"></div>
+    </div>
     <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
     <div class="menu" id="menu" hidden></div>
   </div>
@@ -54,6 +63,12 @@ root.innerHTML = `
 const tabBarEl = document.getElementById('tab-bar') as HTMLElement;
 const tabListEl = document.getElementById('tab-list') as HTMLElement;
 const tabAddEl = document.getElementById('tab-add') as HTMLButtonElement;
+const changesStripEl = document.getElementById('changes-strip') as HTMLElement;
+const changesHeaderEl = document.getElementById('changes-header') as HTMLElement;
+const changesToggleEl = document.getElementById('changes-toggle') as HTMLElement;
+const changesSummaryEl = document.getElementById('changes-summary') as HTMLElement;
+const changesChipsEl = document.getElementById('changes-chips') as HTMLElement;
+const changesClearEl = document.getElementById('changes-clear') as HTMLButtonElement;
 const terminalWrap = document.getElementById('terminal-wrap') as HTMLElement;
 const terminalStack = document.getElementById('terminal-stack') as HTMLElement;
 const searchBarEl = document.getElementById('search-bar') as HTMLElement;
@@ -65,7 +80,6 @@ const searchCloseEl = document.getElementById('search-close') as HTMLButtonEleme
 const exitedEl = document.getElementById('exited') as HTMLElement;
 const exitedText = document.getElementById('exited-text') as HTMLElement;
 const exitedRestart = document.getElementById('exited-restart') as HTMLButtonElement;
-const hintEl = document.getElementById('hint-text') as HTMLElement;
 const toastEl = document.getElementById('toast') as HTMLElement;
 const menuEl = document.getElementById('menu') as HTMLElement;
 
@@ -78,6 +92,11 @@ interface PaneInstance {
 let state: TerminalState | undefined;
 const panes = new Map<string, PaneInstance>();
 const queuedDataByTab = new Map<string, string[]>();
+/**
+ * Files each tab's most recent completed command changed. Cleared when the
+ * tab starts its next command; only the active tab's set is rendered.
+ */
+const changesByTab = new Map<string, { total: number; files: TerminalChangedFile[] }>();
 let toastTimer = 0;
 let lastSeq = -1;
 /**
@@ -87,6 +106,8 @@ let lastSeq = -1;
  */
 let rovingTabId: string | null = null;
 let lastActiveTabId: string | null = null;
+/** Tab whose search state is currently mirrored into the single search row. */
+let searchTabId: string | null = null;
 /** Set only for user-initiated switches that should hand focus to xterm. */
 let pendingFocusTabId: string | null = null;
 let draggingTab = false;
@@ -184,6 +205,9 @@ function ensurePane(tabId: string, scrollback: number): PaneInstance {
   const handle = mountTerminal(paneEl, {
     scrollback,
     onData: (data) => post({ type: 'terminal-input', tabId, data }),
+    // Only the tab whose xterm has focus drives the host context key; blur
+    // clears it so Ctrl chords never leak into PTY while other UI has focus.
+    onFocusChange: (focused) => post({ type: 'terminal-focus', focused }),
     onResize: (cols, rows) => {
       if (!Number.isFinite(cols) || !Number.isFinite(rows)) {
         return;
@@ -212,7 +236,13 @@ function ensurePane(tabId: string, scrollback: number): PaneInstance {
         );
       }
     },
-    onCommandStarted: (command) => post({ type: 'command-started', tabId, command }),
+    onCommandStarted: (command) => {
+      // A new command invalidates the previous command's change chips.
+      if (changesByTab.delete(tabId)) {
+        renderChanges();
+      }
+      post({ type: 'command-started', tabId, command });
+    },
     onCommandFinished: (ev) =>
       post({
         type: 'command-finished',
@@ -255,19 +285,34 @@ function syncTabs(current: TerminalState): void {
   for (const tab of current.tabs) {
     const pane = ensurePane(tab.id, current.scrollback);
     const isActive = tab.id === current.activeTabId;
-    const wasHidden = pane.el.hidden;
     pane.el.hidden = !isActive;
     pane.el.setAttribute('aria-labelledby', tabButtonId(tab.id));
     pane.el.setAttribute('aria-label', tab.title);
-    if (isActive && wasHidden) {
-      // Keep the existing scrollback/rendered output visible: only refit the
-      // newly revealed pane, and hand it focus when the switch was explicitly
-      // user-initiated. Startup renders and background exits never autofocus.
-      pane.handle.fit();
-      if (pendingFocusTabId === tab.id) {
-        pendingFocusTabId = null;
+    // Revealing a hidden pane already triggers the view's ResizeObserver +
+    // MutationObserver, which refit on the next animation frame. Calling fit()
+    // here too double-resizes the PTY; leave it to the observers.
+    if (pendingFocusTabId === tab.id) {
+      pendingFocusTabId = null;
+      if (isActive) {
         pane.handle.focus();
       }
+    }
+  }
+
+  // The search row is global but each pane owns its own query/highlights. When
+  // the active tab changes, mirror the incoming pane's state into the row so
+  // its text and count always match the buffer being searched.
+  if (searchTabId !== current.activeTabId) {
+    searchTabId = current.activeTabId;
+    window.clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = 0;
+    const searchState = activePane()?.handle.getSearchState();
+    searchInputEl.value = searchState?.query ?? '';
+    if (searchState?.query) {
+      searchCountEl.textContent =
+        searchState.matches > 0 ? `${searchState.index}/${searchState.matches}` : '0/0';
+    } else {
+      searchCountEl.textContent = state?.strings.findNoResults ?? '0/0';
     }
   }
 }
@@ -456,9 +501,18 @@ function renderTabBar(current: TerminalState): void {
   restoreTabBarFocus(capturedFocus, current);
 }
 
+/** Reveal a user-selected pill without ever scrolling the strip on background refresh. */
+function revealTabInStrip(tabId: string): void {
+  findPill(tabId)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
 /** User-initiated activation: focus the terminal once the host confirms it. */
 function selectTabFromUi(tabId: string): void {
   rovingTabId = tabId;
+  // Ctrl/Cmd+1..9 and pill clicks must bring an off-screen tab into view;
+  // renderTabBar itself deliberately never scrolls (background updates must
+  // not yank the strip away from the user's manual scroll position).
+  revealTabInStrip(tabId);
   if (state && state.activeTabId === tabId) {
     activePane()?.handle.focus();
     return;
@@ -741,15 +795,129 @@ function cycleTab(delta: -1 | 1): void {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* Changes strip: SCM-style changed-file list (native diff)            */
+/* ------------------------------------------------------------------ */
+
+/** Per-tab collapse state; a tab that was expanded does not leak into another. */
+const changesCollapsedByTab = new Map<string, boolean>();
+const isChangesCollapsed = (tabId: string | undefined): boolean =>
+  !tabId || changesCollapsedByTab.get(tabId) !== false;
+
+/** Split `dir/name` into the file name and its directory, SCM-like. */
+function splitChangePath(fullPath: string): { name: string; dir: string } {
+  const normalized = fullPath.replace(/\\/g, '/');
+  const slash = normalized.lastIndexOf('/');
+  return slash < 0
+    ? { name: normalized, dir: '' }
+    : { name: normalized.slice(slash + 1), dir: normalized.slice(0, slash) };
+}
+
+function renderChanges(): void {
+  const strings = state?.strings;
+  if (!strings) {
+    return;
+  }
+  const changes = state ? changesByTab.get(state.activeTabId) : undefined;
+  changesStripEl.hidden = !changes;
+  if (!changes) {
+    changesChipsEl.innerHTML = '';
+    return;
+  }
+
+  const additions = changes.files.reduce((sum, file) => sum + (file.additions ?? 0), 0);
+  const deletions = changes.files.reduce((sum, file) => sum + (file.deletions ?? 0), 0);
+  changesSummaryEl.innerHTML = '';
+  const label = document.createElement('span');
+  label.textContent = `${strings.changesSummary} ${changes.total} ${strings.changesUnit}`;
+  changesSummaryEl.appendChild(label);
+  if (additions > 0) {
+    const plus = document.createElement('span');
+    plus.className = 'changes-stat-add';
+    plus.textContent = ` +${additions}`;
+    changesSummaryEl.appendChild(plus);
+  }
+  if (deletions > 0) {
+    const minus = document.createElement('span');
+    minus.className = 'changes-stat-del';
+    minus.textContent = ` -${deletions}`;
+    changesSummaryEl.appendChild(minus);
+  }
+  if (changes.files.length < changes.total) {
+    const more = document.createElement('span');
+    more.className = 'changes-truncated';
+    more.textContent = ` · ${strings.changesTruncated}`;
+    changesSummaryEl.appendChild(more);
+  }
+  // The list floats upward above the summary: collapsed points down (expand),
+  // expanded points up (collapse toward the list). Per-tab so switching tabs
+  // never inherits an expanded state.
+  const collapsed = isChangesCollapsed(state?.activeTabId);
+  changesToggleEl.textContent = collapsed ? '⌄' : '⌃';
+  changesClearEl.title = strings.changesClear;
+  changesClearEl.setAttribute('aria-label', strings.changesClear);
+  changesChipsEl.setAttribute('aria-label', strings.changesLabel);
+  changesHeaderEl.setAttribute('aria-expanded', String(!collapsed));
+  changesChipsEl.hidden = collapsed;
+  changesChipsEl.innerHTML = '';
+
+  for (const file of changes.files) {
+    const row = document.createElement('div');
+    row.className = 'change-row';
+    row.setAttribute('role', 'listitem');
+
+    const status = document.createElement('span');
+    status.className = `change-status change-status-${file.status}`;
+    status.textContent = file.status;
+    row.appendChild(status);
+
+    const name = document.createElement('span');
+    name.className = 'change-name';
+    name.textContent = splitChangePath(file.path).name;
+    row.appendChild(name);
+
+    const { dir } = splitChangePath(file.path);
+    if (dir) {
+      const dirEl = document.createElement('span');
+      dirEl.className = 'change-dir';
+      dirEl.textContent = dir;
+      row.appendChild(dirEl);
+    }
+
+    const stats = document.createElement('span');
+    stats.className = 'change-stats';
+    if (file.additions !== undefined) {
+      const plus = document.createElement('span');
+      plus.className = 'changes-stat-add';
+      plus.textContent = `+${file.additions}`;
+      stats.appendChild(plus);
+    }
+    if (file.deletions !== undefined) {
+      const minus = document.createElement('span');
+      minus.className = 'changes-stat-del';
+      minus.textContent = `-${file.deletions}`;
+      stats.appendChild(minus);
+    }
+    row.appendChild(stats);
+
+    row.title = `${file.path}\n${strings.changesOpenDiff}`;
+    row.addEventListener('click', () => {
+      post({ type: 'open-diff', file });
+      // A row is not a focusable control: tapping it blurs xterm to <body>.
+      // Hand focus back unless the host already moved it into the diff editor
+      // (an explicit focus claim must win).
+      restoreFocusIfIdle(null);
+    });
+    changesChipsEl.appendChild(row);
+  }
+}
+
 function render(): void {
   const current = state;
   if (!current) {
     return;
   }
   const strings = current.strings;
-  hintEl.textContent = strings.hint;
-  hintEl.title = strings.hint;
-
   searchBarEl.setAttribute('aria-label', strings.find);
   searchInputEl.placeholder = strings.findPlaceholder;
   searchInputEl.setAttribute('aria-label', strings.find);
@@ -762,6 +930,7 @@ function render(): void {
 
   syncTabs(current);
   renderTabBar(current);
+  renderChanges();
   exitOverlay();
 }
 
@@ -773,16 +942,26 @@ function exitOverlay(): void {
   }
   // Starting keeps any already-emitted output interactive and readable. Only
   // the completed state gets a blocking overlay with an explicit restart.
+  const wasVisible = !exitedEl.hidden;
   exitedEl.hidden = !tab.exited;
   exitedText.textContent = current.strings.terminalExited;
-  hintEl.textContent = !tab.running && !tab.exited
-    ? current.strings.terminalStarting
-    : current.strings.hint;
   exitedRestart.hidden = !tab.exited;
   exitedRestart.textContent = current.strings.restart;
+  // Restart/launch hides the overlay (and its focused button). Put keyboard
+  // focus back on the terminal rather than letting it drop to <body>.
+  if (wasVisible && exitedEl.hidden) {
+    restoreFocusIfIdle(null);
+  }
 }
 
 function showToast(message: string, level: 'info' | 'warn' | 'error'): void {
+  // The toast floats above the changes overlay; folding the list first keeps
+  // it from covering the toast (and the last change row). Overlay-only: no fit().
+  const tabId = state?.activeTabId;
+  if (tabId && !isChangesCollapsed(tabId)) {
+    changesCollapsedByTab.set(tabId, true);
+    renderChanges();
+  }
   toastEl.textContent = message;
   toastEl.className = `toast ${level}`;
   toastEl.hidden = false;
@@ -796,11 +975,17 @@ function showToast(message: string, level: 'info' | 'warn' | 'error'): void {
 /* Search bar                                                          */
 /* ------------------------------------------------------------------ */
 
+const SEARCH_DEBOUNCE_MS = 120;
+let searchDebounceTimer = 0;
+
 function runSearch(step: 0 | 1 | -1): void {
   const pane = activePane();
   if (!pane) {
     return;
   }
+  // A pending debounced scan must not fire after an explicit navigation.
+  window.clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = 0;
   const query = searchInputEl.value;
   if (!query) {
     pane.handle.clearSearch();
@@ -817,6 +1002,8 @@ function toggleSearch(forceOpen?: boolean): void {
     if (searchBarEl.hidden) {
       return;
     }
+    window.clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = 0;
     searchBarEl.hidden = true;
     activePane()?.handle.clearSearch();
     // The search row is in the layout flow: refit once it collapses.
@@ -842,7 +1029,15 @@ function toggleSearch(forceOpen?: boolean): void {
   }
 }
 
-searchInputEl.addEventListener('input', () => runSearch(0));
+// Typing rescans the whole buffer; coalesce bursts so each keystroke does not
+// trigger a full find pass. Enter / prev / next navigate immediately.
+searchInputEl.addEventListener('input', () => {
+  window.clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = window.setTimeout(() => {
+    searchDebounceTimer = 0;
+    runSearch(0);
+  }, SEARCH_DEBOUNCE_MS);
+});
 searchInputEl.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
     event.preventDefault();
@@ -1100,12 +1295,96 @@ window.addEventListener('message', (event: MessageEvent<HostToTerminal>) => {
     case 'terminal-reset':
       panes.get(message.tabId)?.handle.reset();
       return;
+    case 'command-changes':
+      // Full replacement: an empty set clears rows already on screen (a revert
+      // to HEAD, or a tab whose changes were dismissed at the host).
+      if (message.files.length > 0) {
+        changesByTab.set(message.tabId, { total: message.total, files: message.files });
+      } else {
+        changesByTab.delete(message.tabId);
+      }
+      renderChanges();
+      return;
     case 'toast':
       showToast(message.message, message.level);
       return;
     case 'focus':
       activePane()?.handle.focus();
       return;
+  }
+});
+
+/**
+ * Flip the changes overlay's per-tab collapsed state. Overlay-only: never
+ * fit() here. Refitting sends a resize to the PTY and makes alternate-screen
+ * TUI apps redraw on every collapse/expand.
+ */
+function toggleChanges(): void {
+  const tabId = state?.activeTabId;
+  if (tabId) {
+    changesCollapsedByTab.set(tabId, !isChangesCollapsed(tabId));
+  }
+  renderChanges();
+}
+
+changesHeaderEl.addEventListener('click', (event) => {
+  // The nested × is a sibling control: its own handler dismisses the chips, so
+  // the header must not also toggle collapse for that click.
+  if (event.target === changesClearEl) {
+    return;
+  }
+  toggleChanges();
+});
+
+// The summary row is a role=button div (not a <button>, which cannot legally
+// nest the × button). Make it keyboard-operable with Enter/Space.
+changesHeaderEl.addEventListener('keydown', (event) => {
+  if (event.target !== changesHeaderEl || (event.key !== 'Enter' && event.key !== ' ')) {
+    return;
+  }
+  event.preventDefault();
+  toggleChanges();
+});
+
+/**
+ * The expanded list floats over the bottom ~132px of the terminal, so a wheel
+ * event there cannot reach xterm's screen-level listener. When the list has no
+ * scrollbar of its own, replay the wheel on the active pane's screen element so
+ * scrollback keeps working. Dispatching a DOM WheelEvent (rather than calling
+ * fit or a resize) preserves the alternate-screen/TUI no-resize invariant.
+ */
+changesChipsEl.addEventListener(
+  'wheel',
+  (event) => {
+    if (changesChipsEl.scrollHeight <= changesChipsEl.clientHeight) {
+      event.preventDefault();
+      const screen = activePane()?.el.querySelector<HTMLElement>('.codium-terminal-screen');
+      if (!screen || event.deltaY === 0) {
+        return;
+      }
+      screen.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: event.deltaY,
+          deltaX: event.deltaX,
+          deltaMode: event.deltaMode,
+          clientX: event.clientX,
+          clientY: event.clientY,
+          bubbles: true,
+          cancelable: true
+        })
+      );
+    }
+  },
+  { passive: false }
+);
+changesClearEl.addEventListener('click', () => {
+  if (state && changesByTab.delete(state.activeTabId)) {
+    // Tell the host too: a long-running agent TUI keeps tracking paths, so
+    // without this the dismissed files resurrect on the next watcher event.
+    post({ type: 'dismiss-changes', tabId: state.activeTabId });
+    renderChanges();
+    // Dismiss hides the strip (and the focused ×), so return focus to xterm.
+    restoreFocusIfIdle(null);
   }
 });
 
@@ -1116,6 +1395,17 @@ exitedRestart.addEventListener('click', () =>
 terminalWrap.addEventListener('contextmenu', (event) => {
   event.preventDefault();
   openMenu(event.clientX, event.clientY);
+});
+
+// Clicking back into the terminal/TUI dismisses the expanded change list so it
+// never covers agent output while the user is interacting. The list is a pure
+// overlay, so collapsing it here sends no resize to the PTY.
+terminalWrap.addEventListener('pointerdown', () => {
+  const tabId = state?.activeTabId;
+  if (tabId && !isChangesCollapsed(tabId)) {
+    changesCollapsedByTab.set(tabId, true);
+    renderChanges();
+  }
 });
 
 window.addEventListener('click', (event) => {

@@ -91,7 +91,7 @@ test('a small selection travels inline with its citation and language tag', () =
     ]
   });
   assert.equal(plan.citation, 'src/foo.ts:12-12');
-  assert.equal(plan.inline, 'src/foo.ts:12-12\n```typescript\nconst a = 1;\n```');
+  assert.equal(plan.inline, 'src/foo.ts:12-12\n```typescript src/foo.ts:12-12\nconst a = 1;\n```');
   assert.equal(plan.contextFile, undefined);
   assert.equal(plan.truncated, false);
   assert.equal(composeSendDraft(plan), plan.inline);
@@ -111,12 +111,12 @@ test('multiple selections are captured in editor order with one citation each', 
     composeSendDraft(plan),
     [
       'src/multi.ts:3-4',
-      '```ts',
+      '```ts src/multi.ts:3-4',
       'a',
       'b',
       '```',
       'src/multi.ts:10-11',
-      '```ts',
+      '```ts src/multi.ts:10-11',
       'c',
       'd',
       '```'
@@ -139,7 +139,7 @@ test('a large selection goes to a context file that repeats the citation', () =>
   assert.equal(plan.inline, '');
   assert.equal(plan.contextFile?.kind, 'selection');
   assert.equal(plan.contextFile?.ext, '.txt');
-  assert.ok(plan.contextFile?.text.startsWith('src/big.ts:1-900\n```typescript\n'));
+  assert.ok(plan.contextFile?.text.startsWith('src/big.ts:1-900\n```typescript src/big.ts:1-900\n'));
   assert.ok(plan.contextFile?.text.includes('const value899 = 899;'));
   const draft = composeSendDraft(plan, '/tmp/termmoor-ctx/selection-abc.txt');
   assert.equal(draft, "src/big.ts:1-900\n'/tmp/termmoor-ctx/selection-abc.txt'");
@@ -169,13 +169,16 @@ test('the inline budget is inclusive and only switches at the boundary', () => {
   });
   assert.equal(over.inline, '');
   assert.equal(over.contextFile?.kind, 'selection');
-  assert.ok(over.contextFile?.text.startsWith('src/a.ts:1-1\n```\nabc\n```'));
+  assert.ok(over.contextFile?.text.startsWith('src/a.ts:1-1\n```src/a.ts:1-1\nabc\n```'));
 });
 
-test('a clean whole file is a quoted path reference only', () => {
+test('a clean whole file cites the path and its line range', () => {
   const plan = buildSendPayload({ path: 'src/plain.ts', fileText: 'a\nb\n' });
-  assert.deepEqual(plan, { citation: 'src/plain.ts', inline: '', truncated: false });
-  assert.equal(composeSendDraft(plan), 'src/plain.ts');
+  assert.deepEqual(plan, { citation: 'src/plain.ts:1-2', inline: '', truncated: false });
+  assert.equal(composeSendDraft(plan), 'src/plain.ts:1-2');
+
+  const counted = buildSendPayload({ path: 'src/plain.ts', lineCount: 40 });
+  assert.equal(composeSendDraft(counted), 'src/plain.ts:1-40');
 
   const spaced = buildSendPayload({ path: 'src/My Dir/plain.ts' });
   assert.equal(composeSendDraft(spaced), "'src/My Dir/plain.ts'");
@@ -189,15 +192,15 @@ test('an unsaved whole-file buffer travels through a context file', () => {
     dirty: true
   });
   assert.equal(plan.inline, '');
-  assert.equal(plan.citation, 'src/dirty.ts');
+  assert.equal(plan.citation, 'src/dirty.ts:1-2');
   assert.equal(plan.contextFile?.kind, 'file');
   assert.equal(
     plan.contextFile?.text,
-    'src/dirty.ts:1-2\n```typescript\nconst a = 1;\nconst b = 2;\n```'
+    'src/dirty.ts:1-2\n```typescript src/dirty.ts:1-2\nconst a = 1;\nconst b = 2;\n```'
   );
   assert.equal(
     composeSendDraft(plan, '/tmp/termmoor-ctx/file-abc.txt'),
-    "src/dirty.ts\n'/tmp/termmoor-ctx/file-abc.txt'"
+    "src/dirty.ts:1-2\n'/tmp/termmoor-ctx/file-abc.txt'"
   );
 });
 
@@ -223,7 +226,7 @@ test('the fenced block grows past backtick runs inside the code', () => {
     path: 'src/fence.md',
     selections: [{ startLine: 1, endLine: 3, startColumn: 1, endColumn: 2, text: 'a\n```\nb' }]
   });
-  assert.equal(plan.inline, 'src/fence.md:1-3\n````\na\n```\nb\n````');
+  assert.equal(plan.inline, 'src/fence.md:1-3\n````src/fence.md:1-3\na\n```\nb\n````');
 });
 
 /* ------------------------------------------------------------------ */
@@ -267,6 +270,35 @@ test('captured control bytes cannot drive the shell', () => {
   assert.ok(!draft.includes('\u0000'), 'no NUL');
   assert.ok(draft.includes('[31mred[0m'), 'the removed ESC leaves inert text');
   assert.ok(draft.includes('tail\ttab'), 'tabs survive');
+});
+
+test('C1 control bytes in captured text cannot inject xterm escape sequences', () => {
+  // 0x9B CSI, 0x9D OSC, 0x90 DCS, 0x9C ST, 0x84 IND — all must be scrubbed.
+  const plan = buildSendPayload({
+    path: 'src/ctrl.txt',
+    selections: [
+      {
+        startLine: 1,
+        endLine: 1,
+        startColumn: 1,
+        endColumn: 2,
+        text: 'a\u009b31m\u009d1337;write\u0090\u009cb'
+      }
+    ]
+  });
+  const draft = composeSendDraft(plan);
+  for (const c1 of ['\u009b', '\u009d', '\u0090', '\u009c']) {
+    assert.ok(!draft.includes(c1), `C1 byte ${c1.charCodeAt(0).toString(16)} leaked into draft`);
+  }
+  assert.ok(draft.includes('a31m1337;writeb'), 'C1 bytes are scrubbed out leaving inert text');
+});
+
+test('shell metacharacters in paths force quoting to prevent glob/brace expansion', () => {
+  // `:` is excluded from SHELL_UNSAFE so `path:1-3` citations stay unquoted.
+  for (const name of ['src/[a].ts', 'src/{a,b}.ts', 'src/~file.ts', 'src/a,b.ts']) {
+    const plan = buildSendPayload({ path: name });
+    assert.ok(plan.citation.startsWith("'") && plan.citation.endsWith("'"), `${name} was not quoted: ${plan.citation}`);
+  }
 });
 
 test('the draft never ends with a newline that could submit the line', () => {
@@ -399,11 +431,11 @@ test('captureSendTarget keeps workspace-relative paths and every selection', asy
     draft,
     [
       "'src/My File.ts:1-1'",
-      '```typescript',
+      '```typescript src/My File.ts:1-1',
       'one',
       '```',
       "'src/My File.ts:3-4'",
-      '```typescript',
+      '```typescript src/My File.ts:3-4',
       'hree',
       'fo',
       '```'
@@ -427,7 +459,10 @@ test('captureSendTarget reads the whole buffer only when nothing is selected', a
   assert.equal(dirtyCapture.fileText, 'const a = 1;\nconst b = 2;\n');
   const plan = buildSendPayload(dirtyCapture);
   assert.equal(plan.contextFile?.kind, 'file');
-  assert.equal(plan.contextFile?.text, 'src/dirty.ts:1-2\n```typescript\nconst a = 1;\nconst b = 2;\n```');
+  assert.equal(
+    plan.contextFile?.text,
+    'src/dirty.ts:1-2\n```typescript src/dirty.ts:1-2\nconst a = 1;\nconst b = 2;\n```'
+  );
 
   const clean = makeEditor({
     filePath: path.join(root, 'src', 'My File.ts'),

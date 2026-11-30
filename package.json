@@ -2,7 +2,7 @@
   "name": "termmoor",
   "displayName": "TermMoor",
   "description": "Editor-symbiotic sidebar terminal: OSC 133/633 shell hooks, in-panel search, editable tab strip, clickable file references, and one editor-to-CLI code-context command.",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "publisher": "wuwuzhazha",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -90,6 +90,11 @@
         "command": "agentTerminal.sendToTerminal",
         "title": "%cmd.sendToTerminal%",
         "category": "TermMoor"
+      },
+      {
+        "command": "agentTerminal.sendResourceToTerminal",
+        "title": "%cmd.sendResource%",
+        "category": "TermMoor"
       }
     ],
     "keybindings": [
@@ -105,6 +110,12 @@
         {
           "command": "agentTerminal.sendToTerminal",
           "group": "navigation@90"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "agentTerminal.sendResourceToTerminal",
+          "group": "navigation@95"
         }
       ]
     },
@@ -127,6 +138,11 @@
           "default": 10,
           "minimum": 0,
           "description": "%cfg.longRunningThreshold%"
+        },
+        "agentTerminal.terminal.gitPath": {
+          "type": "string",
+          "default": "",
+          "description": "%cfg.gitPath%"
         }
       }
     }

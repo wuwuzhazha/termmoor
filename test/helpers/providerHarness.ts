@@ -10,7 +10,8 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { createVscodeMock, installVscodeMock, type VscodeMock } from './vscodeMock';
+import type { Uri } from 'vscode';
+import { createVscodeMock, installVscodeMock, type VscodeMock, type VscodeMockState } from './vscodeMock';
 import type { TerminalProvider } from '../../src/TerminalProvider';
 import type {
   TerminalService,
@@ -188,6 +189,24 @@ export interface ProviderHarnessOptions {
   workspaceState?: Record<string, unknown>;
   /** Applied to every fake service unless a one-shot default is queued. */
   serviceDefaults?: FakeServiceDefaults;
+  /**
+   * Report git as available so command change tracking arms itself. Tests then
+   * fire the harness's fake watcher instead of real filesystem subscriptions.
+   */
+  git?: boolean;
+  /** Override the change-settle grace period for timing-sensitive tests. */
+  changeSettleMs?: number;
+  /**
+   * Override the SCM stats lookup. Return `null` for a file that is clean
+   * relative to HEAD (e.g. after a revert), so the provider drops it from the
+   * published change set.
+   */
+  fileStats?: (folder: string, rel: string) => Promise<{
+    status: 'M' | 'A' | 'D' | 'C';
+    additions?: number;
+    deletions?: number;
+    headPath?: string;
+  } | null>;
 }
 
 export interface ProviderHarness {
@@ -227,6 +246,12 @@ export interface ProviderHarness {
   activeTabId(): string;
   lastState(): any;
   messagesOfType(type: string): any[];
+  /** Mutable state of the shared vscode mock (opened docs, commands, …). */
+  readonly mockState: VscodeMockState;
+  /** A `vscode.Uri` from the shared mock, so `instanceof vscode.Uri` holds. */
+  uri(fsPath: string): Uri;
+  /** Simulates a workspace file change event (only wired when `git: true`). */
+  fireFileChange(fsPath: string): void;
   dispose(): void;
 }
 
@@ -317,6 +342,7 @@ export async function createProviderHarness(
   // Reset mutable mock state between tests.
   mock.state.opened.length = 0;
   mock.state.revealed.length = 0;
+  mock.state.commands.length = 0;
   mock.state.warnings.length = 0;
   mock.state.quickPicks.length = 0;
   mock.state.warningAnswer = undefined;
@@ -439,6 +465,21 @@ export async function createProviderHarness(
     extensionPath: root
   };
 
+  /** Fake workspace watcher the tests can fire deterministically. */
+  const changeHandlers: Array<(uri: unknown) => void> = [];
+  const fakeWatcher = {
+    onDidChange: (handler: (uri: unknown) => void) => {
+      changeHandlers.push(handler);
+      return { dispose: () => undefined };
+    },
+    onDidCreate: (handler: (uri: unknown) => void) => {
+      changeHandlers.push(handler);
+      return { dispose: () => undefined };
+    },
+    onDidDelete: () => ({ dispose: () => undefined }),
+    dispose: () => undefined
+  };
+
   const provider = new Provider(extensionContext as any, {
     createService: () => {
       const service = new FakeTerminalService();
@@ -454,7 +495,15 @@ export async function createProviderHarness(
       }
       services.push(service);
       return service as unknown as TerminalService;
-    }
+    },
+    checkGit: async () => options.git ?? false,
+    createWatcher: options.git ? () => fakeWatcher as never : undefined,
+    // Tests fire file changes synchronously before `command-finished`, so no
+    // settle grace period is needed; settle on the next macrotask.
+    changeSettleMs: options.changeSettleMs ?? 0,
+    // Deterministic SCM stats: tests exercise the UI/protocol path, not git.
+    fileStats:
+      options.fileStats ?? (async () => ({ status: 'M' as const, additions: 1, deletions: 1 }))
   });
 
   const harness: ProviderHarness = {
@@ -596,6 +645,16 @@ export async function createProviderHarness(
     },
     messagesOfType(type) {
       return posts.filter((message) => message?.type === type);
+    },
+    mockState: mock.state,
+    uri(fsPath: string) {
+      return (mock.vscode.Uri as { file(value: string): Uri }).file(fsPath);
+    },
+    fireFileChange(fsPath) {
+      const uri = (mock.vscode.Uri as { file(value: string): Uri }).file(fsPath);
+      for (const handler of [...changeHandlers]) {
+        handler(uri);
+      }
     },
     dispose() {
       provider.dispose();

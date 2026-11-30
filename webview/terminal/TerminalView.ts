@@ -31,6 +31,8 @@ export interface TerminalHandle {
   /** Find `query` in the buffer and select/scroll to the active match. */
   find(query: string, step?: 0 | 1 | -1): TerminalSearchResult;
   clearSearch(): void;
+  /** Current search state, used to keep the single search row in sync across tabs. */
+  getSearchState(): { query: string; matches: number; index: number };
   /** Paste clipboard-style text: bracketed when the TUI asks for it. */
   paste(text: string): void;
   dispose(): void;
@@ -47,6 +49,8 @@ export interface TerminalMountOptions {
   onCopy?(text: string): void;
   /** Clipboard read fallback; the host replies with `terminal-paste`. */
   onPasteClipboard?(): void;
+  /** xterm's helper textarea gained or lost keyboard focus. */
+  onFocusChange?(focused: boolean): void;
   onToggleSearch?(): void;
   onSwitchTab?(delta: -1 | 1): void;
   onPromptJumped?(info: { jumped: boolean; index?: number; total: number }): void;
@@ -60,6 +64,10 @@ export interface TerminalMountOptions {
 const HOST_CLASS = 'codium-terminal-host';
 const SCREEN_CLASS = 'codium-terminal-screen';
 const STYLE_ID = 'codium-terminal-styles';
+/** Upper bound for xterm scrollback so a long-running shell cannot grow without limit. */
+const MAX_SCROLLBACK = 20000;
+/** xterm's bracketed-paste sentinels; clipboard text containing them would end the paste early. */
+const BRACKETED_PASTE_SEQUENCE = /\x1b\[20[12]~/g;
 
 const DARK_ANSI: Record<string, string> = {
   black: '#000000',
@@ -118,7 +126,9 @@ export function mountTerminal(container: HTMLElement, options: TerminalMountOpti
   screen.className = SCREEN_CLASS;
   container.appendChild(screen);
 
-  const readVar = createVarReader(container);
+  // The read snapshots computed styles once per call, so keep the reader
+  // replaceable: a theme/font change in VS Code must produce a fresh snapshot.
+  let readVar = createVarReader(container);
   const theme = readTheme(readVar);
   const fontFamily = readFontFamily(readVar);
   const terminal = new Terminal({
@@ -173,8 +183,17 @@ export function mountTerminal(container: HTMLElement, options: TerminalMountOpti
   let everFocused = false;
   const onTextAreaFocus = (): void => {
     everFocused = true;
+    options.onFocusChange?.(true);
   };
+  const onTextAreaBlur = (): void => {
+    options.onFocusChange?.(false);
+  };
+  // xterm creates its helper textarea inside terminal.open(), which has already
+  // run above, so it is present here (the same element the everFocused logic
+  // relies on). No MutationObserver is needed; hooking it here stays in sync
+  // with how this mount manages focus.
   terminal.textarea?.addEventListener('focus', onTextAreaFocus);
+  terminal.textarea?.addEventListener('blur', onTextAreaBlur);
 
   let disposed = false;
   let frame = 0;
@@ -182,6 +201,36 @@ export function mountTerminal(container: HTMLElement, options: TerminalMountOpti
   let lastRows = 0;
   let shown = false;
   let pendingFocus = false;
+  let appearanceTimer = 0;
+
+  /**
+   * VS Code swaps theme variables on the root element (class/style) without
+   * touching this container. Coalesce bursts into one fresh style snapshot and
+   * push the new theme/font into xterm; only a font change alters cell metrics,
+   * so only that case refits.
+   */
+  function refreshAppearance(): void {
+    if (disposed || appearanceTimer !== 0) {
+      return;
+    }
+    appearanceTimer = window.setTimeout(() => {
+      appearanceTimer = 0;
+      if (disposed) {
+        return;
+      }
+      readVar = createVarReader(container);
+      terminal.options.theme = readTheme(readVar);
+      const nextFontFamily = readFontFamily(readVar);
+      const nextFontSize = readFontSize(readVar);
+      const fontChanged =
+        nextFontFamily !== terminal.options.fontFamily || nextFontSize !== terminal.options.fontSize;
+      terminal.options.fontFamily = nextFontFamily;
+      terminal.options.fontSize = nextFontSize;
+      if (fontChanged) {
+        scheduleFit();
+      }
+    }, 0);
+  }
 
   // Wheel scrolling:
   //  - Normal buffer: scroll xterm's scrollback directly.
@@ -420,12 +469,17 @@ export function mountTerminal(container: HTMLElement, options: TerminalMountOpti
     try {
       if (terminal.modes.bracketedPasteMode) {
         // xterm wraps the payload in `ESC[200~`/`ESC[201~` and normalizes
-        // newlines, so the TUI receives it as text instead of a submit.
-        terminal.paste(text);
+        // newlines, so the TUI receives it as text instead of a submit. Neutralize
+        // any sentinels present in the clipboard text itself, otherwise they
+        // terminate the paste early and the remainder is executed as keystrokes.
+        terminal.paste(text.replace(BRACKETED_PASTE_SEQUENCE, ''));
       } else {
         // Without bracketed paste a raw newline is Enter for many shells/TUIs,
-        // so flatten the draft onto one line.
-        const singleLine = text.replace(/\r\n|[\r\n\t]/g, ' ');
+        // so flatten the draft onto one line. Strip C0/C1 control characters so
+        // a pasted ESC, Ctrl-C, or 8-bit control cannot act as a live keystroke.
+        const singleLine = text
+          .replace(/\r\n|[\r\n\t]/g, ' ')
+          .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '');
         terminal.input(singleLine);
       }
     } catch {
@@ -508,9 +562,10 @@ export function mountTerminal(container: HTMLElement, options: TerminalMountOpti
       requestPaste();
       return false;
     }
-    // Search: Ctrl/Cmd+Shift+F anywhere, or Ctrl/Cmd+F in normal shell buffer
-    // (leaving Ctrl+F intact for page-down inside alternate-screen vim/less).
-    if (key === 'f' && (event.shiftKey || terminal.buffer.active.type !== 'alternate')) {
+    // Ctrl/Cmd+Shift+F always opens search. Plain Ctrl/Cmd+F is a host
+    // keybinding now, so every program in the terminal — shell or agent —
+    // receives it the same way.
+    if (key === 'f' && event.shiftKey) {
       event.preventDefault();
       event.stopPropagation();
       options.onToggleSearch?.();
@@ -623,6 +678,18 @@ export function mountTerminal(container: HTMLElement, options: TerminalMountOpti
     }
   }
 
+  // Theme/font variables live on :root, well above the ancestor chain above.
+  // Watch the root separately and re-read the palette/font when VS Code flips
+  // a theme class or rewrites the host font variables.
+  const themeObserver =
+    typeof MutationObserver !== 'undefined'
+      ? new MutationObserver(() => refreshAppearance())
+      : null;
+  themeObserver?.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ['class', 'style']
+  });
+
   const onWindowResize = (): void => handleViewportChange();
   window.addEventListener('resize', onWindowResize, { passive: true });
   const onVisibilityChange = (): void => handleViewportChange();
@@ -715,6 +782,13 @@ export function mountTerminal(container: HTMLElement, options: TerminalMountOpti
       searchIndex = -1;
       terminal.clearSelection();
     },
+    getSearchState(): { query: string; matches: number; index: number } {
+      return {
+        query: lastSearchQuery,
+        matches: searchMatches.length,
+        index: searchIndex >= 0 && searchMatches.length > 0 ? searchIndex + 1 : 0
+      };
+    },
     paste(text: string): void {
       pasteText(text);
     },
@@ -727,6 +801,11 @@ export function mountTerminal(container: HTMLElement, options: TerminalMountOpti
         cancelAnimationFrame(frame);
         frame = 0;
       }
+      if (appearanceTimer !== 0) {
+        window.clearTimeout(appearanceTimer);
+        appearanceTimer = 0;
+      }
+      themeObserver?.disconnect();
       resizeObserver?.disconnect();
       intersectionObserver?.disconnect();
       mutationObserver?.disconnect();
@@ -740,6 +819,7 @@ export function mountTerminal(container: HTMLElement, options: TerminalMountOpti
       linkProviderDisposable.dispose();
       dataDisposable.dispose();
       terminal.textarea?.removeEventListener('focus', onTextAreaFocus);
+      terminal.textarea?.removeEventListener('blur', onTextAreaBlur);
       terminal.dispose();
       screen.remove();
       container.classList.remove(HOST_CLASS);
@@ -853,7 +933,7 @@ function normalizeScrollback(value: number): number {
   if (!Number.isFinite(value)) {
     return 1000;
   }
-  return Math.max(0, Math.floor(value));
+  return Math.min(MAX_SCROLLBACK, Math.max(0, Math.floor(value)));
 }
 
 /** Monospace stack that also covers Chinese glyphs on Windows. */

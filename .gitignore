@@ -42,3 +42,6 @@ Thumbs.db
 
 media/webview/*.css
 media/webview/*.css.map
+
+# Local scratch/test artifacts
+tmp/

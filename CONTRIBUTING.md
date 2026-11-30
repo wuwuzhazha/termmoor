@@ -27,7 +27,7 @@ npm test
 npm run package
 npm run verify:vsix   # newest win32-x64 VSIX
 # or name one explicitly:
-node scripts/verify-vsix.mjs .\termmoor-0.9.0-win32-x64.vsix
+node scripts/verify-vsix.mjs .\termmoor-0.9.1-win32-x64.vsix
 ```
 
 - Nothing is published, released, or uploaded to an extension registry. CI only

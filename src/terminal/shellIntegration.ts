@@ -41,7 +41,8 @@ if [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
 __tp_cmd_run=0
 __tp_preexec() {
   __tp_cmd_run=1
-  local clean="\${BASH_COMMAND//[;\\r\\n]/ }"
+  local clean
+  clean=$(printf '%s' "$BASH_COMMAND" | tr '\\000-\\037\\177;' ' ')
   printf '\\033]633;E;%s\\007\\033]133;C\\007' "\${clean:0:120}"
 }
 __tp_precmd() {
@@ -86,7 +87,8 @@ __tp_line_init() {
 }
 __tp_preexec() {
   __tp_cmd_run=1
-  local clean="\${1//[;\\r\\n]/ }"
+  local clean
+  clean=$(printf '%s' "$1" | tr '\\000-\\037\\177;' ' ')
   builtin print -n "\\e]633;E;\${clean[1,120]}\\a\\e]133;C\\a"
 }
 add-zsh-hook precmd __tp_precmd
@@ -171,6 +173,32 @@ const IGNORED_TITLES = new Set([
 const WRAPPER_COMMANDS = new Set(['sudo', 'env', 'npx', 'bunx', 'pnpx', 'time', 'nice']);
 
 /**
+ * Options of a wrapper command that consume the following token as their
+ * value. Skipping only the flag would let that value be mistaken for the
+ * program name (`sudo -u bob python3` -> `bob`, `nice -n 10 pytest` -> `10`).
+ */
+const WRAPPER_VALUE_OPTIONS: Record<string, ReadonlySet<string>> = {
+  sudo: new Set([
+    '-u', '-g', '-G', '-h', '-p', '-C', '-t', '-T',
+    '--user', '--group', '--group-list', '--host', '--prompt', '--close-from', '--tty', '--other-user'
+  ]),
+  nice: new Set(['-n', '--adjustment']),
+  env: new Set(['-u', '--unset', '-C', '--chdir']),
+  time: new Set(['-o', '--output', '-f', '--format'])
+};
+
+/** Whether a wrapper flag swallows the next token (ignoring inline `=value`). */
+function wrapperOptionTakesValue(wrapper: string | undefined, token: string): boolean {
+  const table = wrapper ? WRAPPER_VALUE_OPTIONS[wrapper] : undefined;
+  if (!table) {
+    return false;
+  }
+  const eq = token.indexOf('=');
+  // `--user=bob` already carries its value; only a bare flag needs the next token.
+  return eq < 0 && table.has(token);
+}
+
+/**
  * Extract the foreground program name from an executed shell command line
  * (e.g. `& "C:\tools\pi.cmd" --resume` -> `pi`, `npx claude` -> `claude`).
  */
@@ -183,17 +211,28 @@ export function extractCommandProgram(commandLine: string | undefined): string |
   const cleaned = raw.replace(/^[&.][\s]+/, '').trim();
   const tokens = cleaned.match(/(?:"[^"]*"|'[^']*'|\S+)/g) ?? [];
 
+  let wrapper: string | undefined;
+  let skipNext = false;
   for (const rawToken of tokens) {
     const token = rawToken.replace(/^['"]|['"]$/g, '').trim();
     if (!token) {
+      continue;
+    }
+    // A wrapper option's value is never the program name, whatever it looks like.
+    if (skipNext) {
+      skipNext = false;
       continue;
     }
     // Skip POSIX env assignments like `FOO=bar` or PowerShell `$env:FOO=...`
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token) || /^\$env:/i.test(token)) {
       continue;
     }
-    // Skip flags like `--yes` passed to `npx --yes claude`
+    // Skip flags like `--yes` passed to `npx --yes claude`; remember wrapper
+    // flags that consume the next token so its value is skipped as well.
     if (token.startsWith('-')) {
+      if (wrapperOptionTakesValue(wrapper, token)) {
+        skipNext = true;
+      }
       continue;
     }
     const base = (token.split(/[\\/]/).pop() ?? token)
@@ -202,7 +241,9 @@ export function extractCommandProgram(commandLine: string | undefined): string |
     if (!base) {
       continue;
     }
-    if (WRAPPER_COMMANDS.has(base.toLowerCase())) {
+    const lower = base.toLowerCase();
+    if (WRAPPER_COMMANDS.has(lower)) {
+      wrapper = lower;
       continue;
     }
     return normalizeProcessTitle(base, '');

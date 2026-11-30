@@ -62,8 +62,30 @@ export const REQUIRED_FILES = [
 export const REQUIRED_SETTINGS = [
   'agentTerminal.terminal.scrollback',
   'agentTerminal.terminal.shellIntegration',
-  'agentTerminal.terminal.longRunningThresholdSeconds'
+  'agentTerminal.terminal.longRunningThresholdSeconds',
+  'agentTerminal.terminal.gitPath'
 ];
+
+/** Commands explicitly contributed by the source manifest (before packaging). */
+const REQUIRED_COMMANDS = [
+  'agentTerminal.focus',
+  'agentTerminal.openSidebar',
+  'agentTerminal.newSession',
+  'agentTerminal.sendToTerminal',
+  'agentTerminal.sendResourceToTerminal'
+];
+
+/** Every hidden Ctrl chord injected by scripts/package.mjs is prefixed this way. */
+const CTRL_CHORD_PREFIX = 'agentTerminal.ctrl.';
+
+/** Menus the packaged manifest must expose, each naming its required command. */
+const REQUIRED_MENUS = {
+  'editor/context': 'agentTerminal.sendToTerminal',
+  'explorer/context': 'agentTerminal.sendResourceToTerminal'
+};
+
+/** Localized manifest files that must stay in sync with the manifest references. */
+const NLS_FILES = ['extension/package.nls.json', 'extension/package.nls.zh-cn.json'];
 
 const FORBIDDEN_PREFIXES = [
   'extension/src/',
@@ -317,6 +339,9 @@ export function verifyEntries(entries, options = {}) {
       }
     }
 
+    verifyContributions(manifest, entries, errors);
+    verifyLocalization(manifest, entries, errors);
+
     if (manifest.devDependencies) {
       errors.push('packaged manifest still advertises devDependencies');
     }
@@ -375,6 +400,141 @@ export function parseCliArgs(argv) {
     }
   }
   return { target, file };
+}
+
+/**
+ * Commands, menus and keybindings contributed by the packaged manifest.
+ * The hidden Ctrl chord commands injected by scripts/package.mjs are allowed
+ * (and expected) on top of the explicit command set; other extras are not.
+ */
+function verifyContributions(manifest, entries, errors) {
+  const commands = manifest.contributes?.commands;
+  const commandIds = new Set();
+  if (!Array.isArray(commands)) {
+    errors.push('manifest is missing contributes.commands');
+  } else {
+    for (const entry of commands) {
+      if (typeof entry?.command === 'string') {
+        commandIds.add(entry.command);
+      }
+    }
+  }
+  for (const required of REQUIRED_COMMANDS) {
+    if (!commandIds.has(required)) {
+      errors.push(`manifest is missing command: ${required}`);
+    }
+  }
+  for (const id of commandIds) {
+    if (!REQUIRED_COMMANDS.includes(id) && !id.startsWith(CTRL_CHORD_PREFIX)) {
+      errors.push(`manifest contributes unexpected command: ${id}`);
+    }
+  }
+
+  const menus = manifest.contributes?.menus;
+  if (!menus || typeof menus !== 'object') {
+    errors.push('manifest is missing contributes.menus');
+  } else {
+    for (const [menu, requiredCommand] of Object.entries(REQUIRED_MENUS)) {
+      const items = menus[menu];
+      if (!Array.isArray(items) || !items.some((item) => item?.command === requiredCommand)) {
+        errors.push(`manifest is missing ${menu} menu entry for ${requiredCommand}`);
+      }
+    }
+  }
+
+  const keybindings = manifest.contributes?.keybindings;
+  if (!Array.isArray(keybindings) || keybindings.length === 0) {
+    errors.push('manifest is missing contributes.keybindings');
+  } else {
+    for (const binding of keybindings) {
+      if (
+        typeof binding?.command !== 'string' ||
+        (binding.command !== 'agentTerminal.sendToTerminal' &&
+          !binding.command.startsWith(CTRL_CHORD_PREFIX))
+      ) {
+        errors.push(`manifest contributes unexpected keybinding: ${binding?.command}`);
+      }
+    }
+  }
+}
+
+/**
+ * Localized strings must stay in sync with the manifest: every `%key%` the
+ * manifest references must be defined, and both locale files must define the
+ * exact same key set (no stale or missing translations).
+ */
+function verifyLocalization(manifest, entries, errors) {
+  const referenced = new Set();
+  collectNlsReferences(manifest, referenced);
+
+  const localeKeys = new Map();
+  for (const file of NLS_FILES) {
+    const entry = entries.get(file);
+    if (!entry) {
+      errors.push(`missing required file: ${file}`);
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(entry.toString('utf8'));
+    } catch (error) {
+      errors.push(`${file} is not valid JSON: ${error.message}`);
+      continue;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      errors.push(`${file} is not a JSON object`);
+      continue;
+    }
+    const keys = new Set(Object.keys(parsed));
+    localeKeys.set(file, keys);
+    for (const key of referenced) {
+      if (!keys.has(key)) {
+        errors.push(`${file} is missing referenced key: ${key}`);
+      }
+    }
+    for (const key of keys) {
+      if (!referenced.has(key)) {
+        errors.push(`${file} defines unused key: ${key}`);
+      }
+    }
+  }
+
+  const [english, chinese] = NLS_FILES.map((file) => localeKeys.get(file));
+  if (english && chinese) {
+    for (const key of english) {
+      if (!chinese.has(key)) {
+        errors.push(`${NLS_FILES[1]} is missing key defined in ${NLS_FILES[0]}: ${key}`);
+      }
+    }
+    for (const key of chinese) {
+      if (!english.has(key)) {
+        errors.push(`${NLS_FILES[0]} is missing key defined in ${NLS_FILES[1]}: ${key}`);
+      }
+    }
+  }
+}
+
+/** Walk every string in the manifest and collect `%...%` localization tokens. */
+function collectNlsReferences(value, found) {
+  if (typeof value === 'string') {
+    const pattern = /%([^%]+)%/g;
+    let match;
+    while ((match = pattern.exec(value)) !== null) {
+      found.add(match[1]);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectNlsReferences(item, found);
+    }
+    return;
+  }
+  if (value && typeof value === 'object') {
+    for (const item of Object.values(value)) {
+      collectNlsReferences(item, found);
+    }
+  }
 }
 
 function extensionPath(relative) {

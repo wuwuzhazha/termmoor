@@ -136,6 +136,21 @@ export class ContextService {
     return { path: uri.fsPath, inside: false };
   }
 
+  /**
+   * Display citation path for an explorer resource: workspace-relative when it
+   * lives in a workspace folder, absolute otherwise. Only multi-root
+   * workspaces carry the folder-name prefix, matching `captureSendTarget`.
+   */
+  citationPath(uri: vscode.Uri): string {
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    if (folder === undefined) {
+      return uri.fsPath;
+    }
+    const multiRoot = (vscode.workspace.workspaceFolders?.length ?? 0) > 1;
+    const rel = vscode.workspace.asRelativePath(uri, multiRoot) || folder.name;
+    return rel.replace(/\\/g, '/');
+  }
+
   async open(uriString: string, line?: number, column?: number): Promise<void> {
     const uri = vscode.Uri.parse(uriString);
     const document = await vscode.workspace.openTextDocument(uri);

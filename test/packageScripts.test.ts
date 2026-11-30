@@ -14,6 +14,25 @@ import {
   verifyEntries
 } from '../scripts/verify-vsix.mjs';
 
+// Kept local because scripts/verify-vsix.d.mts is outside this fix's file
+// domain; the values mirror verify-vsix.mjs exactly.
+const REQUIRED_COMMANDS = [
+  'agentTerminal.focus',
+  'agentTerminal.openSidebar',
+  'agentTerminal.newSession',
+  'agentTerminal.sendToTerminal',
+  'agentTerminal.sendResourceToTerminal'
+];
+const REQUIRED_MENUS: Record<string, string> = {
+  'editor/context': 'agentTerminal.sendToTerminal',
+  'explorer/context': 'agentTerminal.sendResourceToTerminal'
+};
+const NLS_FILES = ['extension/package.nls.json', 'extension/package.nls.zh-cn.json'];
+
+const NLS_CONTENT = JSON.stringify({
+  'cmd.focus': 'Open TermMoor'
+});
+
 function manifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   const properties = Object.fromEntries(
     REQUIRED_SETTINGS.map((setting) => [setting, { type: 'string' }])
@@ -29,6 +48,22 @@ function manifest(overrides: Record<string, unknown> = {}): Record<string, unkno
     files: ['dist/**'],
     contributes: {
       viewsContainers: { secondarySidebar: [{ icon: 'media/terminal.svg' }] },
+      commands: REQUIRED_COMMANDS.map((command) => ({
+        command,
+        title: command === 'agentTerminal.focus' ? '%cmd.focus%' : 'Add to TermMoor'
+      })).concat([
+        { command: 'agentTerminal.ctrl.b', title: 'Send Ctrl+B to TermMoor' },
+        { command: 'agentTerminal.ctrl.f', title: 'Send Ctrl+F to TermMoor' }
+      ]),
+      keybindings: [
+        { command: 'agentTerminal.sendToTerminal', key: 'ctrl+alt+enter' },
+        { command: 'agentTerminal.ctrl.b', key: 'ctrl+b' },
+        { command: 'agentTerminal.ctrl.f', key: 'ctrl+f' }
+      ],
+      menus: {
+        'editor/context': [{ command: 'agentTerminal.sendToTerminal' }],
+        'explorer/context': [{ command: 'agentTerminal.sendResourceToTerminal' }]
+      },
       configuration: { properties }
     },
     ...overrides
@@ -45,6 +80,9 @@ function entriesWith(overrides: Record<string, string | null> = {}): Map<string,
     } else {
       entries.set(required, Buffer.from('runtime'));
     }
+  }
+  for (const file of NLS_FILES) {
+    entries.set(file, Buffer.from(NLS_CONTENT));
   }
   entries.set('extension/package.json', Buffer.from(JSON.stringify(manifest())));
   entries.set(
@@ -190,14 +228,104 @@ test('the PTY runtime, icon and manifest-reference checks are enforced', () => {
 });
 
 test('every documented setting must remain in the packaged manifest', () => {
+  for (const setting of [
+    'agentTerminal.terminal.longRunningThresholdSeconds',
+    'agentTerminal.terminal.gitPath'
+  ]) {
+    const broken = manifest();
+    const contributes = broken.contributes as {
+      configuration: { properties: Record<string, unknown> };
+    };
+    delete contributes.configuration.properties[setting];
+    assert.throws(
+      () => verifyEntries(entriesWith({ 'extension/package.json': JSON.stringify(broken) })),
+      new RegExp(`manifest is missing setting: ${setting.replaceAll('.', '\\.')}`)
+    );
+  }
+});
+
+test('the packaged manifest must contribute the five explicit commands', () => {
+  for (const command of REQUIRED_COMMANDS) {
+    const broken = manifest();
+    const contributes = broken.contributes as {
+      commands: Array<{ command: string }>;
+    };
+    contributes.commands = contributes.commands.filter((entry) => entry.command !== command);
+    assert.throws(
+      () => verifyEntries(entriesWith({ 'extension/package.json': JSON.stringify(broken) })),
+      new RegExp(`manifest is missing command: ${command.replaceAll('.', '\\.')}`)
+    );
+  }
+  // Ctrl chords injected at package time are allowed alongside the explicit set.
+  assert.doesNotThrow(() => verifyEntries(entriesWith()));
+  const extra = manifest();
+  (extra.contributes as { commands: Array<{ command: string }> }).commands.push({
+    command: 'agentTerminal.staleCommand'
+  });
+  assert.throws(
+    () => verifyEntries(entriesWith({ 'extension/package.json': JSON.stringify(extra) })),
+    /manifest contributes unexpected command: agentTerminal\.staleCommand/
+  );
+});
+
+test('the packaged manifest must contribute editor and explorer context menus', () => {
+  for (const [menu, command] of Object.entries(REQUIRED_MENUS)) {
+    const broken = manifest();
+    const contributes = broken.contributes as {
+      menus: Record<string, Array<{ command: string }>>;
+    };
+    delete contributes.menus[menu];
+    assert.throws(
+      () => verifyEntries(entriesWith({ 'extension/package.json': JSON.stringify(broken) })),
+      new RegExp(`manifest is missing ${menu.replaceAll('/', '\\/')} menu entry for`)
+    );
+  }
+});
+
+test('the packaged manifest must keep sendToTerminal and chord keybindings', () => {
   const broken = manifest();
-  const contributes = broken.contributes as {
-    configuration: { properties: Record<string, unknown> };
-  };
-  delete contributes.configuration.properties['agentTerminal.terminal.longRunningThresholdSeconds'];
+  (broken.contributes as { keybindings?: unknown }).keybindings = [];
   assert.throws(
     () => verifyEntries(entriesWith({ 'extension/package.json': JSON.stringify(broken) })),
-    /manifest is missing setting: agentTerminal\.terminal\.longRunningThresholdSeconds/
+    /manifest is missing contributes\.keybindings/
+  );
+
+  const stale = manifest();
+  (stale.contributes as { keybindings: Array<{ command: string; key: string }> }).keybindings.push({
+    command: 'workbench.action.stale',
+    key: 'ctrl+alt+shift+9'
+  });
+  assert.throws(
+    () => verifyEntries(entriesWith({ 'extension/package.json': JSON.stringify(stale) })),
+    /manifest contributes unexpected keybinding: workbench\.action\.stale/
+  );
+});
+
+test('localized manifest strings must be referenced and kept in sync', () => {
+  // A locale key the manifest never references is stale.
+  const withUnused = JSON.stringify({ ...JSON.parse(NLS_CONTENT), 'cmd.stale': 'Stale' });
+  assert.throws(
+    () => verifyEntries(entriesWith({ [NLS_FILES[0]]: withUnused })),
+    /defines unused key: cmd\.stale/
+  );
+
+  // A key referenced by the manifest but missing from a locale file is a gap.
+  // Here the Chinese locale drops the only referenced key.
+  assert.throws(
+    () => verifyEntries(entriesWith({ [NLS_FILES[1]]: '{}' })),
+    /is missing referenced key: cmd\.focus/
+  );
+
+  // The two locale files must define the same key set. Here the English file
+  // has an extra key the Chinese file lacks, so neither "missing referenced key"
+  // nor "unused key" fires on the English side alone — the cross-file check does.
+  const divergentEnglish = JSON.stringify({
+    'cmd.focus': 'Open TermMoor',
+    'cmd.englishOnly': 'English only'
+  });
+  assert.throws(
+    () => verifyEntries(entriesWith({ [NLS_FILES[0]]: divergentEnglish })),
+    new RegExp(`is missing key defined in ${NLS_FILES[0].replaceAll('.', '\\.')}: cmd\\.englishOnly`)
   );
 });
 
@@ -221,7 +349,7 @@ test('the manifest advertises the public package identity and no publishing auto
   assert.equal(pkg.name, PACKAGE_NAME);
   assert.equal(pkg.publisher, PUBLISHER);
   assert.equal(pkg.displayName, 'TermMoor');
-  assert.equal(pkg.version, '0.9.0', 'the first public release is 0.9.0');
+  assert.equal(pkg.version, '0.9.1', 'the current public release is 0.9.1');
   assert.equal(pkg.repository?.type, 'git');
   assert.equal(pkg.repository?.url, REPOSITORY_URL);
   assert.equal(pkg.homepage, 'https://github.com/wuwuzhazha/termmoor#readme');
@@ -264,9 +392,9 @@ test('the lockfile mirrors the public package identity', () => {
     packages: Record<string, { name?: string; version?: string }>;
   };
   assert.equal(lock.name, PACKAGE_NAME);
-  assert.equal(lock.version, '0.9.0');
+  assert.equal(lock.version, '0.9.1');
   assert.equal(lock.packages['']?.name, PACKAGE_NAME);
-  assert.equal(lock.packages['']?.version, '0.9.0');
+  assert.equal(lock.packages['']?.version, '0.9.1');
   assert.doesNotMatch(JSON.stringify(lock), /agent-terminal/);
 });
 

@@ -26,10 +26,16 @@ export interface RevealCall {
   path: string;
 }
 
+export interface ExecutedCommand {
+  command: string;
+  args: unknown[];
+}
+
 export interface VscodeMockState {
   roots: string[];
   opened: OpenedDocument[];
   revealed: RevealCall[];
+  commands: ExecutedCommand[];
   warnings: string[];
   quickPicks: string[];
   warningAnswer: string | undefined;
@@ -71,7 +77,10 @@ class MockUri {
     if (value.startsWith('file:')) {
       return MockUri.file(fileURLToPath(value));
     }
-    return new MockUri('file', value, value);
+    // Preserve a custom scheme (e.g. `termmoor-head://...`) like real vscode.Uri.
+    const match = value.match(/^([A-Za-z][A-Za-z0-9+.-]*):/);
+    const scheme = match?.[1] ?? 'file';
+    return new MockUri(scheme, value, value);
   }
 
   static joinPath(base: MockUri, ...segments: string[]): MockUri {
@@ -122,6 +131,7 @@ export function createVscodeMock(roots: string[]): VscodeMock {
     roots: [...roots],
     opened: [],
     revealed: [],
+    commands: [],
     warnings: [],
     quickPicks: [],
     warningAnswer: undefined,
@@ -185,6 +195,16 @@ export function createVscodeMock(roots: string[]): VscodeMock {
     async findFiles() {
       return state.roots.flatMap((root) => walkFiles(root).map((file) => MockUri.file(file)));
     },
+    /** No-op watcher: change-tracking tests inject their own via the harness. */
+    createFileSystemWatcher() {
+      const noEvent = () => ({ dispose: () => undefined });
+      return {
+        onDidChange: noEvent,
+        onDidCreate: noEvent,
+        onDidDelete: noEvent,
+        dispose: () => undefined
+      };
+    },
     fs: {
       async stat(uri: MockUri) {
         const stat = await fs.promises.stat(uri.fsPath);
@@ -243,6 +263,7 @@ export function createVscodeMock(roots: string[]): VscodeMock {
 
   const commands = {
     async executeCommand(command: string, ...args: unknown[]) {
+      state.commands.push({ command, args });
       const target = args[0];
       if (
         (command === 'revealInExplorer' || command === 'revealFileInOS') &&

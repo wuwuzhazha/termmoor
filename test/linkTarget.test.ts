@@ -63,6 +63,32 @@ test('invalid line numbers are dropped while the path survives', () => {
   assert.deepEqual(splitLinkTarget(''), { path: '' });
 });
 
+test('an invalid line never leaves an orphan column', () => {
+  // A zero line makes the whole citation useless, so the column goes as well.
+  assert.deepEqual(splitLinkTarget('src/app.c(0,8)'), { path: 'src/app.c' });
+  assert.deepEqual(splitLinkTarget('src/app.c:0:8'), { path: 'src/app.c' });
+  assert.deepEqual(splitLinkTarget('src/app.c(0)'), { path: 'src/app.c' });
+});
+
+test('a malformed multi-colon citation degrades to a pure path', () => {
+  // Only `:8:9` matches; the leftover `:42` is not a valid path component.
+  assert.deepEqual(splitLinkTarget('src/app.c:42:8:9'), { path: 'src/app.c' });
+  // The plain-text scanner already agrees.
+  assert.deepEqual(splitLinkTarget('src/app.c:42:8'), {
+    path: 'src/app.c',
+    line: 42,
+    column: 8
+  });
+});
+
+test('a line anchor followed by a column degrades to a pure path', () => {
+  assert.deepEqual(splitLinkTarget('src/app.c#L42-L45:8'), { path: 'src/app.c' });
+  assert.deepEqual(splitLinkTarget('src/app.c#L42-L45'), {
+    path: 'src/app.c',
+    line: 42
+  });
+});
+
 test('VS Code file scheme is rewritten to a plain path', () => {
   assert.deepEqual(splitLinkTarget('vscode://file/E:/Xcp/docs/a.md'), {
     path: 'E:/Xcp/docs/a.md'
@@ -87,6 +113,21 @@ test('percent-encoded targets are decoded, including an escaped suffix', () => {
   // Malformed escapes stay verbatim instead of throwing.
   assert.deepEqual(splitLinkTarget('file:///E:/Xcp/100%zz.md'), {
     path: 'file:///E:/Xcp/100%zz.md'
+  });
+});
+
+test('an escaped # or ? inside a file name stays escaped for fileURLToPath', () => {
+  // Decoding to `a#b.c` would make `fileURLToPath` drop `#b.c` as a fragment.
+  assert.deepEqual(splitLinkTarget('file:///E:/x/a%23b.c'), {
+    path: 'file:///E:/x/a%23b.c'
+  });
+  assert.deepEqual(splitLinkTarget('file:///E:/x/a%3Fb.c'), {
+    path: 'file:///E:/x/a%3Fb.c'
+  });
+  // A real line anchor is still decoded and parsed.
+  assert.deepEqual(splitLinkTarget('file:///E:/x/a%23b.c#L42'), {
+    path: 'file:///E:/x/a%23b.c',
+    line: 42
   });
 });
 

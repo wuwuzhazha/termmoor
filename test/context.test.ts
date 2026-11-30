@@ -42,6 +42,27 @@ test('decodeText marks NUL bytes as binary', () => {
   assert.deepEqual(decodeText(Buffer.from('中文', 'utf8')), { text: '中文', binary: false });
 });
 
+test('decodeText honours UTF-16 BOMs instead of flagging NUL bytes as binary', () => {
+  // UTF-16LE: BOM FF FE followed by "A\n中".
+  const le = Buffer.concat([
+    Buffer.from([0xff, 0xfe]),
+    Buffer.from('A\n中', 'utf16le')
+  ]);
+  assert.deepEqual(decodeText(le), { text: 'A\n中', binary: false });
+
+  // UTF-16BE: BOM FE FF followed by big-endian "A\n中".
+  const beUnits: number[] = [];
+  for (const unit of ['A', '\n', '中']) {
+    const code = unit.charCodeAt(0);
+    beUnits.push((code >> 8) & 0xff, code & 0xff);
+  }
+  const be = Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(beUnits)]);
+  assert.deepEqual(decodeText(be), { text: 'A\n中', binary: false });
+
+  // Without a BOM the same bytes still look binary and are refused.
+  assert.deepEqual(decodeText(Buffer.from('A\n中', 'utf16le')), { text: '', binary: true });
+});
+
 test('terminal attachments clip at the shared limit and flag truncation', () => {
   assert.equal(MAX_TERMINAL_ATTACHMENT_CHARS, 200_000);
   const clipped = terminalAttachment('abcdef', 'Terminal output', 4);

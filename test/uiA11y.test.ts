@@ -169,6 +169,88 @@ test('search UI is an in-flow compact row that cannot overlap terminal output', 
   // Opening/closing the row re-fits the terminal.
   assert.match(mainTs, /searchBarEl\.hidden = false;[\s\S]{0,600}?handle\.fit\(\)/);
   assert.match(mainTs, /searchBarEl\.hidden = true;[\s\S]{0,300}?handle\.fit\(\)/);
+  // Typing is debounced so each keystroke does not rescan the whole buffer.
+  assert.match(mainTs, /const SEARCH_DEBOUNCE_MS = 120;/);
+  assert.match(
+    mainTs,
+    /searchInputEl\.addEventListener\('input', \(\) => \{\s*window\.clearTimeout\(searchDebounceTimer\);\s*searchDebounceTimer = window\.setTimeout/
+  );
+});
+
+test('search row mirrors the active tab state and does not double-fit on switch', () => {
+  const syncBody = functionBody(mainTs, 'syncTabs');
+  // A tab switch repopulates the single search row from the newly active pane.
+  assert.match(syncBody, /getSearchState\(\)/, 'tab search state is read back');
+  assert.match(syncBody, /searchInputEl\.value = searchState\?\.query \?\? ''/);
+  assert.match(syncBody, /searchState\.matches > 0/);
+  assert.match(syncBody, /searchCountEl\.textContent/);
+  // Hidden->visible already refits via the view's observers; no explicit fit.
+  assert.doesNotMatch(syncBody, /handle\.fit\(\)/, 'syncTabs never calls fit() directly');
+  // The terminal exposes its per-pane search state for the mirrored row.
+  assert.match(terminalTs, /getSearchState\(\): \{ query: string; matches: number; index: number \}/);
+});
+
+test('changes summary is in flow but the expanded list floats; toggling never refits the terminal', () => {
+  // The summary row must stay in the flex flow so the terminal (and its TUI
+  // input line) is not covered. The strip therefore sits AFTER .terminal-wrap,
+  // not inside it. Only the expanded list floats upward as an overlay, so its
+  // show/hide changes no layout height and never refits xterm / resizes the PTY.
+  const wrapOpen = mainTs.indexOf('id="terminal-wrap"');
+  const stripOpen = mainTs.indexOf('id="changes-strip"');
+  assert.ok(stripOpen > wrapOpen, 'changes strip follows the terminal wrap');
+
+  const strip = cssBlock('.changes-strip');
+  assert.doesNotMatch(strip, /position:\s*absolute/, 'summary row stays in the layout flow');
+  assert.match(strip, /flex:\s*0 0 auto/);
+  const list = cssBlock('.changes-list');
+  assert.match(list, /position:\s*absolute/, 'expanded list floats as an overlay');
+  assert.match(list, /bottom:\s*100%/, 'expanded list floats upward above the summary');
+
+  // Toggle and dismiss handlers must not call fit(): no PTY resize on toggle.
+  const toggle = mainTs.slice(
+    mainTs.indexOf("changesHeaderEl.addEventListener('click'"),
+    mainTs.indexOf("changesClearEl.addEventListener('click'")
+  );
+  assert.doesNotMatch(toggle, /handle\.fit\(\)/, 'collapse toggle does not refit the terminal');
+  const clear = mainTs.slice(
+    mainTs.indexOf("changesClearEl.addEventListener('click'"),
+    mainTs.indexOf("exitedRestart.addEventListener('click'")
+  );
+  assert.doesNotMatch(clear, /handle\.fit\(\)/, 'dismiss does not refit the terminal');
+  assert.match(
+    clear,
+    /post\(\{ type: 'dismiss-changes', tabId: state\.activeTabId \}\)/,
+    'dismiss notifies the host so ignored files cannot resurrect'
+  );
+
+  // The toggle points down when collapsed (expand) and up when expanded
+  // (collapse back toward the upward-floating list).
+  assert.match(
+    mainTs,
+    /changesToggleEl\.textContent = collapsed \? '⌄' : '⌃'/,
+    'toggle arrow flips down/up with the collapsed state'
+  );
+  assert.match(
+    mainTs,
+    /const changesCollapsedByTab = new Map<string, boolean>\(\)/,
+    'collapse state is tracked per tab'
+  );
+
+  // Clicking into the terminal folds the expanded list back up.
+  assert.match(
+    mainTs,
+    /terminalWrap\.addEventListener\('pointerdown', \(\) => \{[\s\S]{0,300}?changesCollapsedByTab\.set\(tabId, true\);[\s\S]{0,120}?renderChanges\(\);/,
+    'pointerdown in the terminal auto-collapses the change list'
+  );
+
+  // command-changes is a full replacement: an empty set drops the tab's stored
+  // changes and re-renders, hiding the strip after a revert to HEAD.
+  const handler = mainTs.slice(
+    mainTs.indexOf("case 'command-changes':"),
+    mainTs.indexOf("case 'toast':")
+  );
+  assert.match(handler, /changesByTab\.delete\(message\.tabId\)/, 'empty set clears stored changes');
+  assert.match(handler, /renderChanges\(\)/, 'empty set re-renders so the strip hides');
 });
 
 test('icon controls are labelled and the status toast is a polite live region', () => {
@@ -219,6 +301,116 @@ test('existing interactions stay wired: reorder, typing, tab switching', () => {
     mainTs,
     /current\.tabs\.length <= 1 && !editingTabId/,
     'strip is no longer hidden for a single tab'
+  );
+});
+
+test('changes summary row is keyboard reachable and announces its expanded state', () => {
+  // A role=button div (not a <button>, so the nested × stays legal HTML) with a
+  // real tab stop, Enter/Space handling, and a live aria-expanded value.
+  assert.match(
+    mainTs,
+    /<div class="changes-header" id="changes-header" role="button" tabindex="0" aria-expanded="false">/,
+    'summary row is a focusable button with an initial collapsed state'
+  );
+  assert.match(
+    mainTs,
+    /changesHeaderEl\.setAttribute\('aria-expanded', String\(!collapsed\)\)/,
+    'aria-expanded tracks the collapsed state on every render'
+  );
+  assert.match(
+    mainTs,
+    /changesHeaderEl\.addEventListener\('keydown', \(event\) => \{[\s\S]{0,240}?event\.key !== ' '\)[\s\S]{0,240}?toggleChanges\(\);/,
+    'Enter/Space on the header toggles the list'
+  );
+  assert.match(mainTs, /function toggleChanges\(\): void \{/, 'toggle logic is shared by click and key');
+  // The toggle glyph is no longer hidden from assistive tech.
+  assert.doesNotMatch(
+    mainTs,
+    /id="changes-toggle" aria-hidden="true"/,
+    'toggle glyph is exposed (not aria-hidden)'
+  );
+  assert.match(
+    styleCss,
+    /\[role='button'\]:focus-visible/,
+    'the summary button has a visible focus ring'
+  );
+});
+
+test('expanded list forwards wheel to the terminal when it has no own scrollbar', () => {
+  assert.match(
+    mainTs,
+    /changesChipsEl\.addEventListener\(\s*'wheel',/,
+    'the floating list has a wheel listener'
+  );
+  assert.match(
+    mainTs,
+    /changesChipsEl\.scrollHeight <= changesChipsEl\.clientHeight/,
+    'forwarding only happens when the list itself cannot scroll'
+  );
+  assert.match(
+    mainTs,
+    /querySelector<HTMLElement>\('\.codium-terminal-screen'\)/,
+    'wheel is replayed on xterm screen (where TerminalView binds its handler)'
+  );
+  assert.match(
+    mainTs,
+    /new WheelEvent\('wheel', \{[\s\S]{0,300}?deltaY: event\.deltaY/,
+    'a DOM WheelEvent preserves the delta without any fit/resize'
+  );
+  const wheel = mainTs.slice(
+    mainTs.indexOf("changesChipsEl.addEventListener("),
+    mainTs.indexOf("{ passive: false }", mainTs.indexOf("changesChipsEl.addEventListener("))
+  );
+  assert.doesNotMatch(wheel, /handle\.fit\(\)/, 'wheel forwarding never refits the terminal');
+});
+
+test('toast folds an expanded list so it cannot cover the final row', () => {
+  const toast = functionBody(mainTs, 'showToast');
+  assert.match(
+    toast,
+    /if \(tabId && !isChangesCollapsed\(tabId\)\) \{\s*changesCollapsedByTab\.set\(tabId, true\);\s*renderChanges\(\);/,
+    'showToast collapses an expanded list before displaying'
+  );
+  assert.doesNotMatch(toast, /handle\.fit\(\)/, 'toast collapse does not resize the PTY');
+});
+
+test('Ctrl/Cmd+1-9 scrolls the chosen pill into view without refitting on background refresh', () => {
+  assert.match(mainTs, /function revealTabInStrip\(tabId: string\): void \{/);
+  assert.match(
+    mainTs,
+    /findPill\(tabId\)\?\.scrollIntoView\(\{ block: 'nearest', inline: 'nearest' \}\)/,
+    'pill is revealed with nearest-scroll'
+  );
+  const select = functionBody(mainTs, 'selectTabFromUi');
+  assert.match(select, /revealTabInStrip\(tabId\)/, 'user-initiated selection reveals the pill');
+  const render = functionBody(mainTs, 'renderTabBar');
+  assert.doesNotMatch(render, /scrollIntoView/, 'background tab-bar renders never move the strip');
+});
+
+test('focus is restored after dismiss, restart, and change-row click', () => {
+  const clear = mainTs.slice(
+    mainTs.indexOf("changesClearEl.addEventListener('click'"),
+    mainTs.indexOf("exitedRestart.addEventListener('click'")
+  );
+  assert.match(clear, /restoreFocusIfIdle\(null\)/, 'dismiss hands focus back to the terminal');
+  assert.match(
+    mainTs,
+    /if \(wasVisible && exitedEl\.hidden\) \{\s*restoreFocusIfIdle\(null\);/,
+    'restart/launch restores focus when the overlay hides'
+  );
+  assert.match(
+    mainTs,
+    /row\.addEventListener\('click', \(\) => \{[\s\S]{0,300}?restoreFocusIfIdle\(null\)/,
+    'change-row click returns focus unless the host claimed it'
+  );
+});
+
+test('expanded list is height-capped for very short panels', () => {
+  const list = cssBlock('.changes-list');
+  assert.match(
+    list,
+    /max-height:\s*min\(132px,\s*calc\(100vh - 120px\)\)/,
+    'overlay never crosses the tab strip in a short window'
   );
 });
 

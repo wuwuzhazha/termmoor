@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { verifyVsix } from './verify-vsix.mjs';
+import { terminalCtrlContributions } from './terminal-keybindings.mjs';
 
 /**
  * Packages a deliberate runtime allowlist from a private temporary staging
@@ -18,7 +19,7 @@ import { verifyVsix } from './verify-vsix.mjs';
  *  - every runtime file in the allowlist must exist.
  *
  * The VSIX is always named `<name>-<version>-<target>.vsix` (for example
- * `termmoor-0.9.0-win32-x64.vsix`) and is never published from here.
+ * `termmoor-0.9.1-win32-x64.vsix`) and is never published from here.
  *
  * After packaging the VSIX is verified again by scripts/verify-vsix.mjs, so a
  * successful local/CI package always contains the runtime, icons and manifest
@@ -149,8 +150,13 @@ try {
   }
 
   // 6. Strip dev-only metadata so the VSIX manifest only advertises what ships.
+  // Ctrl chords a TUI needs are generated here rather than hand-written 27
+  // times in the source manifest; the extension registers the same ids.
   delete manifest.devDependencies;
   delete manifest.scripts;
+  const ctrl = terminalCtrlContributions();
+  manifest.contributes.commands.push(...ctrl.commands);
+  manifest.contributes.keybindings.push(...ctrl.keybindings);
   manifest.files = STAGED_MANIFEST_FILES;
   if (!fs.existsSync(path.join(stage, 'media', 'icon.png'))) {
     throw new Error('[package] media/icon.png is required by the manifest but was not staged.');

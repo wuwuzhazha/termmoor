@@ -4,7 +4,6 @@ export interface TerminalStrings {
   closeTerminal: string;
   closeOtherTerminals: string;
   restart: string;
-  hint: string;
   terminalStarting: string;
   terminalExited: string;
   copy: string;
@@ -26,6 +25,16 @@ export interface TerminalStrings {
   focusTerminal: string;
   errorPrefix: string;
   attentionNeeded: string;
+  changesLabel: string;
+  /** Summary prefix, e.g. `已更改` / `Changed`; count and unit follow. */
+  changesSummary: string;
+  /** Unit after the count, e.g. `个文件` / `files`. */
+  changesUnit: string;
+  changesClear: string;
+  changesOpenDiff: string;
+  changesNoGit: string;
+  /** Suffix when the list is capped, e.g. `显示前 20 个`. */
+  changesTruncated: string;
 }
 
 export interface TerminalTabInfo {
@@ -40,6 +49,22 @@ export interface TerminalTabInfo {
   exitCode?: number | null;
   /** Unread completion or bell badge for background tabs. */
   attention?: 'done' | 'warn' | 'bell';
+}
+
+/** A workspace file that changed while the terminal was busy. */
+export interface TerminalChangedFile {
+  /** Workspace-relative display path shown on the row. */
+  path: string;
+  /** Absolute working-tree path; the right side of the native diff. */
+  abs: string;
+  /** Absolute workspace folder root the file belongs to. */
+  folder: string;
+  /** SCM-style single-letter status and +/- line counts. */
+  status: 'M' | 'A' | 'D' | 'C';
+  additions?: number;
+  deletions?: number;
+  /** Old path of a rename/copy; the left side of the native diff uses it. */
+  headPath?: string;
 }
 
 export interface TerminalState {
@@ -59,7 +84,14 @@ export type HostToTerminal =
   | { type: 'terminal-paste'; tabId: string; text: string }
   | { type: 'terminal-reset'; tabId: string }
   | { type: 'toast'; level: 'info' | 'warn' | 'error'; message: string }
-  | { type: 'focus' };
+  | { type: 'focus' }
+  | {
+      type: 'command-changes';
+      tabId: string;
+      /** Total number of changed files; `files` may be capped. */
+      total: number;
+      files: TerminalChangedFile[];
+    };
 
 export type TerminalToHost =
   | { type: 'ready' }
@@ -79,4 +111,9 @@ export type TerminalToHost =
   | { type: 'bell'; tabId: string }
   | { type: 'title-change'; tabId: string; title: string }
   | { type: 'paste-clipboard'; tabId?: string }
-  | { type: 'copy'; text: string };
+  | { type: 'copy'; text: string }
+  | { type: 'open-diff'; file: TerminalChangedFile }
+  /** xterm helper textarea focus/blur; gates Ctrl chords so they only reach the PTY from the terminal. */
+  | { type: 'terminal-focus'; focused: boolean }
+  /** Dismiss the current change set; paths stay ignored until a new command. */
+  | { type: 'dismiss-changes'; tabId: string };

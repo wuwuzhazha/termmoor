@@ -349,7 +349,7 @@ test('the manifest advertises the public package identity and no publishing auto
   assert.equal(pkg.name, PACKAGE_NAME);
   assert.equal(pkg.publisher, PUBLISHER);
   assert.equal(pkg.displayName, 'TermMoor');
-  assert.equal(pkg.version, '0.9.1', 'the current public release is 0.9.1');
+  assert.equal(pkg.version, '0.9.2', 'the current public release is 0.9.2');
   assert.equal(pkg.repository?.type, 'git');
   assert.equal(pkg.repository?.url, REPOSITORY_URL);
   assert.equal(pkg.homepage, 'https://github.com/wuwuzhazha/termmoor#readme');
@@ -392,9 +392,9 @@ test('the lockfile mirrors the public package identity', () => {
     packages: Record<string, { name?: string; version?: string }>;
   };
   assert.equal(lock.name, PACKAGE_NAME);
-  assert.equal(lock.version, '0.9.1');
+  assert.equal(lock.version, '0.9.2');
   assert.equal(lock.packages['']?.name, PACKAGE_NAME);
-  assert.equal(lock.packages['']?.version, '0.9.1');
+  assert.equal(lock.packages['']?.version, '0.9.2');
   assert.doesNotMatch(JSON.stringify(lock), /agent-terminal/);
 });
 

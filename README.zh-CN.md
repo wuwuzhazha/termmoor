@@ -46,9 +46,9 @@ English: [README.md](README.md)
 
 ```powershell
 npm ci
-npm run package     # 生成 .\termmoor-0.9.1-win32-x64.vsix
-codium --install-extension .\termmoor-0.9.1-win32-x64.vsix
-# 或：code --install-extension .\termmoor-0.9.1-win32-x64.vsix
+npm run package     # 生成 .\termmoor-0.9.2-win32-x64.vsix
+codium --install-extension .\termmoor-0.9.2-win32-x64.vsix
+# 或：code --install-extension .\termmoor-0.9.2-win32-x64.vsix
 ```
 
 提示重载窗口后，在辅助侧边栏中打开 **TermMoor**。
@@ -82,7 +82,7 @@ codium --install-extension .\termmoor-0.9.1-win32-x64.vsix
 
 | | 标识 |
 | --- | --- |
-| 本仓库的公开发布包 | `wuwuzhazha.termmoor`，版本 `0.9.1` |
+| 本仓库的公开发布包 | `wuwuzhazha.termmoor`，版本 `0.9.2` |
 | VSIX 文件名 | `termmoor-<version>-win32-x64.vsix` |
 | 早期本地构建 | `local.agent-terminal` |
 
@@ -118,7 +118,7 @@ npm test
 npm run package
 npm run verify:vsix   # 校验最新的 win32-x64 VSIX
 # 或指定文件：
-node scripts/verify-vsix.mjs .\termmoor-0.9.1-win32-x64.vsix
+node scripts/verify-vsix.mjs .\termmoor-0.9.2-win32-x64.vsix
 ```
 
 这四步就是门禁；打包时还会校验暂存清单中的公开发布标识。CI

@@ -2,7 +2,7 @@
   "name": "termmoor",
   "displayName": "TermMoor",
   "description": "Editor-symbiotic sidebar terminal: OSC 133/633 shell hooks, in-panel search, editable tab strip, clickable file references, and one editor-to-CLI code-context command.",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "publisher": "wuwuzhazha",
   "license": "MIT",
   "icon": "media/icon.png",

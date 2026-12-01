@@ -1,4 +1,4 @@
-# 验收清单（TermMoor 0.9.1）
+# 验收清单（TermMoor 0.9.2）
 
 在 VSCodium 中安装/加载本扩展后，按下列顺序逐项验收。除特别说明外，每项
 都应在中文和英文界面各走一遍；提示文案以当前 `vscode.env.language` 为准。
@@ -11,7 +11,7 @@
 - 准备一个含多行文本的剪贴板内容。
 - 不要求安装 Agent；不检测或启动 Agent 身份/运行时，面板底部变更列表只检测工作区文件变化，与是否运行 Agent 无关。
 
-0.9.1 的验收重点：面板内（webview）功能保留，视图标题与命令/菜单贡献收敛到
+0.9.2 的验收重点：面板内（webview）功能保留，视图标题与命令/菜单贡献收敛到
 最小集合。
 
 ## 1. 启动与终端
@@ -116,7 +116,7 @@
 - [ ] `npm test`：打包全部 `test/*.test.ts` 并运行 `node --test`；全部通过，
       记录测试文件数与用例数。
 - [ ] `npm run package`：先执行 build，再通过 dist 新鲜度与 PTY prebuild 检查，
-      产出 `termmoor-0.9.1-win32-x64.vsix`；退出码 0。
+      产出 `termmoor-0.9.2-win32-x64.vsix`；退出码 0。
 - [ ] VSIX 内容检查：
       - 含 `extension/LICENSE.txt`、`extension/changelog.md`、`extension/readme.md`、
         `extension/package.nls.json`、`extension/package.nls.zh-cn.json`；

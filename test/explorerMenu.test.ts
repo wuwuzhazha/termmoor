@@ -35,9 +35,20 @@ test('sendResourceToTerminal pastes workspace-relative file and folder paths', a
   const pastes = harness.messagesOfType('terminal-paste');
   assert.equal(pastes.length, 1);
   assert.equal(pastes[0].tabId, tab.id);
-  assert.equal(pastes[0].text, 'assets\nreadme.md:1-2');
-  assert.equal(String(pastes[0].text).endsWith('\n'), false, 'the paste is never submitted');
+  assert.equal(pastes[0].text, 'assets\nreadme.md:1-2\n');
+  assert.equal(
+    String(pastes[0].text).endsWith('\n'),
+    true,
+    'a trailing newline advances to the next input line'
+  );
   assert.equal(tab.service.writes.length, writesBefore, 'nothing is typed into the PTY');
+  assert.equal(
+    harness.mockState.commands.some(
+      (entry: { command: string }) => entry.command === 'workbench.view.extension.agentTerminal'
+    ),
+    false,
+    'context insertion never re-reveals the view (that reflow flashes an agent TUI)'
+  );
   harness.dispose();
 });
 
@@ -66,7 +77,7 @@ test('sendResourceToTerminal cites out-of-workspace resources relative to the ac
     assert.match(expectedRelative, /\.\.(?:[\\/]|$)/, 'the relative path escapes the cwd');
     assert.equal(
       pastes[0].text,
-      composeSendDraft(
+      `${composeSendDraft(
         buildSendPayload({
           path: expectedRelative,
           lineCount: 3,
@@ -74,8 +85,8 @@ test('sendResourceToTerminal cites out-of-workspace resources relative to the ac
         }),
         undefined,
         process.platform
-      ),
-      'the cited path is cwd-relative with its whole-file line range'
+      )}\n`,
+      'the cited path is cwd-relative with its whole-file line range and a trailing newline'
     );
     assert.equal(String(pastes[0].text).includes(outsideFile), false, 'no absolute path is pasted');
     assert.equal(tab.service.writes.length, writesBefore, 'nothing is typed into the PTY');

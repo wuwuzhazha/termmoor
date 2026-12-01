@@ -1,6 +1,17 @@
 # Changelog
 
-## 0.9.1 — Current
+## 0.9.2 — Current
+
+- **Context insertion no longer flashes an agent TUI.** Right-clicking a file,
+  folder, or code selection to add it to TermMoor no longer re-shows/re-focuses
+  the workbench view: the resulting webview reflow resized the PTY and made
+  alternate-screen TUI apps repaint. Insertion now focuses and pastes inside
+  the webview only; it still reveals the view when the panel is not ready.
+- **Context insertion advances to the next input line.** The inserted draft
+  ends with a newline so agent TUIs place the caret on the next line without
+  submitting; plain shells flatten it to a space so nothing is ever executed.
+
+## 0.9.1
 
 - **Agent changes open in VS Code's native diff.** A workspace file watcher
   records files touched while the terminal is busy and publishes a debounced

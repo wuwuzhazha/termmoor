@@ -19,7 +19,7 @@ import { terminalCtrlContributions } from './terminal-keybindings.mjs';
  *  - every runtime file in the allowlist must exist.
  *
  * The VSIX is always named `<name>-<version>-<target>.vsix` (for example
- * `termmoor-0.9.1-win32-x64.vsix`) and is never published from here.
+ * `termmoor-0.9.2-win32-x64.vsix`) and is never published from here.
  *
  * After packaging the VSIX is verified again by scripts/verify-vsix.mjs, so a
  * successful local/CI package always contains the runtime, icons and manifest

@@ -509,7 +509,7 @@ test('sendSelectionOrFile pastes the selected code into the active local shell',
   assert.ok(draft.includes('```typescript'), 'the snippet stays inline for a plain shell');
   assert.ok(draft.includes('const b = 2;\nconst c = 3;'), 'the selected code travels verbatim');
   assert.equal(draft.includes('const a = 1;'), false, 'unselected code stays out of the draft');
-  assert.equal(draft.endsWith('\n'), false, 'no trailing newline could run the draft');
+  assert.equal(draft.endsWith('\n'), true, 'a trailing newline advances to the next input line');
 
   assert.equal(harness.messagesOfType('terminal-insert').length, 0);
   assert.equal(harness.messagesOfType('terminal-input').length, 0);
@@ -540,17 +540,27 @@ test('sendSelectionOrFile snapshots the selection before the view steals focus',
   harness.setActiveEditor(selected);
   harness.setVisibleEditors([selected]);
 
-  let focusCalls = 0;
+  // A host view focus would reflow the webview and flash an agent TUI. Context
+  // insertion now focuses through a webview-internal message instead, so the
+  // editor must NOT be replaced by a focus side effect at all.
   harness.onViewFocus(() => {
-    focusCalls += 1;
-    // Revealing the sidebar is what changes the active editor in the host.
     harness.setActiveEditor(focused);
     harness.setVisibleEditors([focused]);
   });
 
   await harness.provider.sendSelectionOrFile();
 
-  assert.ok(focusCalls >= 1, 'show() really focused the view');
+  const focusMessages = harness.messagesOfType('focus');
+  assert.ok(focusMessages.length >= 1, 'the terminal is focused inside the webview');
+  assert.equal(
+    harness.mockState.commands.some(
+      (entry: { command: string }) =>
+        entry.command === 'workbench.view.extension.agentTerminal' ||
+        entry.command.endsWith('.focus')
+    ),
+    false,
+    'inserting from the editor never activates the host view (that reflows the webview and flashes an agent TUI)'
+  );
   const pastes = harness.messagesOfType('terminal-paste');
   assert.equal(pastes.length, 1);
   const draft: string = pastes[0].text;
@@ -583,8 +593,8 @@ test('sendSelectionOrFile turns a clean whole file into a relative path referenc
   assert.equal(pastes.length, 1);
   assert.equal(pastes[0].tabId, tab.id);
   assert.equal(pastes[0].execute, undefined);
-  assert.equal(pastes[0].text, 'todo.txt', 'a clean file stays a relative path reference');
-  assert.equal(String(pastes[0].text).includes('\n'), false);
+  assert.equal(pastes[0].text, 'todo.txt\n', 'a clean file is a relative path plus a trailing newline');
+  assert.equal(String(pastes[0].text).startsWith('todo.txt'), true);
   assert.equal(harness.messagesOfType('terminal-insert').length, 0);
   assert.equal(harness.messagesOfType('terminal-input').length, 0);
   assert.equal(tab.service.writes.length, writesBefore, 'nothing is typed into the PTY');

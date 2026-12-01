@@ -53,9 +53,9 @@ Build once, install once, then use the two shortcuts.
 
 ```powershell
 npm ci
-npm run package     # writes .\termmoor-0.9.1-win32-x64.vsix
-codium --install-extension .\termmoor-0.9.1-win32-x64.vsix
-# or: code --install-extension .\termmoor-0.9.1-win32-x64.vsix
+npm run package     # writes .\termmoor-0.9.2-win32-x64.vsix
+codium --install-extension .\termmoor-0.9.2-win32-x64.vsix
+# or: code --install-extension .\termmoor-0.9.2-win32-x64.vsix
 ```
 
 Reload the window when prompted, then open **TermMoor** in the secondary side
@@ -94,7 +94,7 @@ These are the only settings TermMoor contributes.
 
 | | Identity |
 | --- | --- |
-| Public package (this tree) | `wuwuzhazha.termmoor`, version `0.9.1` |
+| Public package (this tree) | `wuwuzhazha.termmoor`, version `0.9.2` |
 | VSIX file name | `termmoor-<version>-win32-x64.vsix` |
 | Pre-release local builds | `local.agent-terminal` |
 
@@ -139,7 +139,7 @@ npm test           # bundles test/*.test.ts and runs node --test
 npm run package    # build + identity/freshness/prebuild guards + staged allowlist VSIX
 npm run verify:vsix   # verifies the newest win32-x64 VSIX
 # or name one explicitly:
-node scripts/verify-vsix.mjs .\termmoor-0.9.1-win32-x64.vsix
+node scripts/verify-vsix.mjs .\termmoor-0.9.2-win32-x64.vsix
 ```
 
 These are the gates: a change is ready when build, tests, packaging, and the

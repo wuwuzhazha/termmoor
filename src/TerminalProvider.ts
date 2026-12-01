@@ -267,9 +267,30 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
     if (plan.truncated) {
       void vscode.window.showWarningMessage(zh ? '代码上下文附件过长，已截断。' : 'The code context attachment was truncated.');
     }
-    await this.show();
-    if (this.tabs.get(tab.id) === tab) {
-      this.queuePaste(composeSendDraft(plan, file), tab);
+    // Context insertion must not activate the host view: revealing/focusing the
+    // workbench view reflows the webview, which resizes the PTY and makes an
+    // alternate-screen agent TUI repaint/flicker. Paste and focus inside the
+    // webview instead; queuePaste still reveals the view if it is not ready.
+    this.insertIntoTerminal(composeSendDraft(plan, file), tab);
+  }
+
+  /**
+   * Insert a draft without any host view activation. A workbench view
+   * reveal/focus reflows the webview and sends a resize to the PTY, which
+   * flashes alternate-screen TUI apps; the webview-internal focus message has
+   * no such side effect.
+   */
+  private insertIntoTerminal(text: string, tab: ManagedTab): void {
+    // Context insertion advances to the next input line. xterm normalizes the
+    // trailing `\n` to `\r` inside bracketed paste, where agent TUIs treat it as
+    // literal text (new line, not submit); plain shells flatten it to a space
+    // in the non-bracketed path, so nothing is ever submitted here.
+    const draft = `${text}\n`;
+    if (this.webviewReady && this.tabs.get(tab.id) === tab) {
+      this.post({ type: 'focus' });
+      this.queuePaste(draft, tab);
+    } else {
+      this.queuePaste(draft, tab);
     }
   }
 
@@ -310,10 +331,7 @@ export class TerminalProvider implements vscode.WebviewViewProvider, vscode.Disp
     if (citations.length === 0) {
       return;
     }
-    await this.show();
-    if (this.tabs.get(tab.id) === tab) {
-      this.queuePaste(citations.join('\n'), tab);
-    }
+    this.insertIntoTerminal(citations.join('\n'), tab);
   }
 
   async restart(targetTabId?: string): Promise<void> {
